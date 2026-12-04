@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mora</title>
+<meta name="theme-color" content="#d4001a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Mora">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: nüchterne Fahrplanauskunft mit einer zusätzlichen Spalte Ehrlichkeit
+   IDEA: eine klassische Verbindungsliste, in der jeder Zug sein Pünktlichkeitszeugnis trägt
+   PICTURE: Verbindungskarten mit 30-Tage-Streifen je Zug und rotem Zugbindungs-Stempel
+   COLOUR and TYPE: weiß/tinte, ein Signalrot, ein Bernstein für „mittel“; Archivo für Zeiten, Inter für Text
+   LAYOUT: Suchleiste oben, links Daten und Annahmen, rechts die Liste */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121416);--panel:light-dark(#f4f5f6,#1b1e21);--line:light-dark(#e2e4e7,#2c3034);--ink:light-dark(#15181b,#eceef0);--mute:light-dark(#5e666e,#98a1a9);--red:light-dark(#d4001a,#ff4b5c);--redbg:light-dark(#fde8ea,#3a1519);--amb:light-dark(#a35a00,#f0a640);--ambbg:light-dark(#fff1dc,#3a2a12);--ok:light-dark(#1d7a46,#5fd08f);--okbg:light-dark(#e5f4ea,#153222)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+h1,h2,h3,.t{font-family:Archivo,Inter,system-ui,sans-serif}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;align-items:center;gap:16px;padding:14px 24px;border-bottom:1px solid var(--line);min-height:56px}
+.top h1{font-size:20px;margin:0;letter-spacing:-.01em}
+.top .sub{color:var(--mute);font-size:13px}
+.top .pill{margin-left:auto;font-size:12px;padding:4px 10px;border-radius:99px;background:var(--panel);color:var(--mute)}
+.top .pill.ok{color:var(--ok)}
+@media(max-width:600px){.top{padding:12px 16px}.top .sub{display:none}.search{padding:14px 16px}.list{padding:14px 12px 30px}}
+.gate{margin:24px;padding:20px 22px;border-radius:12px;background:var(--redbg);display:none}
+.gate h2{margin:0 0 6px;font-size:18px}
+.gate p{margin:0 0 12px;max-width:62ch}
+.btn{border:0;border-radius:8px;padding:10px 18px;min-height:44px;background:var(--red);color:#fff;font-weight:600}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.btn:disabled{opacity:.45;cursor:default}
+</style>
+<header class="top">
+  <h1>Mora</h1>
+  <span class="sub">Verbindungssuche mit Pünktlichkeitszeugnis</span>
+  <span class="pill" id="histPill">Verspätungsdaten: prüfe …</span>
+</header>
+
+
+<style>
+.search{padding:18px 24px;border-bottom:1px solid var(--line);background:var(--panel)}
+.srow{display:grid;grid-template-columns:minmax(0,1fr) 44px minmax(0,1fr) 170px;gap:10px;align-items:end}
+.f{display:flex;flex-direction:column;gap:4px;position:relative}
+.f label{font-size:12px;color:var(--mute)}
+.f input,.f select{height:44px;border-radius:8px;border:1px solid var(--line);background:var(--bg);padding:0 12px;font-size:16px;width:100%}
+.swap{height:44px;border-radius:8px;border:1px solid var(--line);background:var(--bg);font-size:18px}
+.sugg{position:absolute;top:100%;left:0;right:0;z-index:9;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 30px #0003;overflow:hidden;margin-top:4px}
+.sugg button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px 12px;font-size:14px}
+.sugg button small{color:var(--mute);margin-left:6px}
+.sugg button:hover,.sugg button:focus{background:var(--panel)}
+.srow2{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:end;margin-top:14px}
+.range{width:min(420px,100%)}
+.range .lab{font-size:12px;color:var(--mute);display:flex;justify-content:space-between}
+.range .lab b{color:var(--ink);font-family:Archivo,sans-serif}
+.dual{position:relative;height:36px}
+.dual .track{position:absolute;left:0;right:0;top:16px;height:4px;border-radius:2px;background:var(--line)}
+.dual .fill{position:absolute;top:16px;height:4px;border-radius:2px;background:var(--red)}
+.dual input{position:absolute;left:0;width:100%;top:6px;height:24px;margin:0;background:none;pointer-events:none;-webkit-appearance:none;appearance:none}
+.dual input::-webkit-slider-thumb{pointer-events:auto;-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:var(--bg);border:2px solid var(--red);cursor:pointer}
+.dual input::-moz-range-thumb{pointer-events:auto;width:18px;height:18px;border-radius:50%;background:var(--bg);border:2px solid var(--red);cursor:pointer}
+.ticks{display:flex;justify-content:space-between;font-size:11px;color:var(--mute)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;padding:3px;gap:3px;background:var(--bg);height:44px}
+.seg button{border:0;background:none;padding:0 12px;border-radius:6px;font-weight:600;font-size:14px;white-space:nowrap}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.chk{display:flex;gap:8px;align-items:center;font-size:14px;height:44px;white-space:nowrap}
+.chk input{width:18px;height:18px;accent-color:var(--red)}
+.status{font-size:13px;color:var(--mute)}
+.status.err{color:var(--red)}
+@media(max-width:760px){.srow{grid-template-columns:1fr}.swap{width:44px}}
+</style>
+<div id="app">
+<section class="search">
+  <form id="form" autocomplete="off">
+    <div class="srow">
+      <div class="f"><label for="from">Von</label><input id="from" placeholder="Abfahrtsbahnhof"><div class="sugg" id="sFrom" hidden></div></div>
+      <button type="button" class="swap" id="swap" aria-label="Start und Ziel tauschen">⇄</button>
+      <div class="f"><label for="to">Nach</label><input id="to" placeholder="Zielbahnhof"><div class="sugg" id="sTo" hidden></div></div>
+      <div class="f"><label for="day">Datum</label><input type="date" id="day"></div>
+    </div>
+    <div class="srow2">
+      <div class="f" style="width:260px"><label for="via">Über (optional)</label><input id="via" placeholder="Umstiegsbahnhof"><div class="sugg" id="sVia" hidden></div></div>
+      <label class="chk" title="Ohne Haken sind auch Züge erlaubt, die dort nur durchfahren und halten"><input type="checkbox" id="viaX" checked> dort umsteigen</label>
+      <div class="range">
+        <div class="lab"><span>Abfahrt zwischen</span><span><b id="hA">0:00</b> und <b id="hB">24:00</b> Uhr</span></div>
+        <div class="dual"><div class="track"></div><div class="fill" id="fill"></div>
+          <input type="range" id="rA" min="0" max="24" step="1" value="0" aria-label="Früheste Abfahrt">
+          <input type="range" id="rB" min="0" max="24" step="1" value="24" aria-label="Späteste Abfahrt"></div>
+        <div class="ticks"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>
+      </div>
+      <div class="f" style="width:150px"><label for="maxT">Umstiege</label><select id="maxT"><option value="">beliebig</option><option value="0">nur direkt</option><option value="1">max. 1</option><option value="2" selected>max. 2</option><option value="3">max. 3</option></select></div>
+      <div class="f"><label>Einschätzung berechnen aus</label><div class="seg" role="group" aria-label="Berechnungsgrundlage"><button type="button" data-m="all" aria-pressed="true">allen Tagen</button><button type="button" data-m="wd" aria-pressed="false" id="wdBtn">gleichem Wochentag</button></div></div>
+      <div class="f" style="width:190px"><label for="sort">Sortierung</label><select id="sort"><option value="dep">nach Abfahrt</option><option value="zb">Zugbindung fällt zuerst</option><option value="p60">ab 60 min zuerst</option><option value="punkt">pünktlichste zuerst</option></select></div>
+      <button class="btn" id="go" type="submit">Verbindungen suchen</button>
+      <span class="status" id="status"></span>
+    </div>
+  </form>
+</section>
+
+<style>
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 280px;min-height:calc(100vh - 200px)}
+.list{padding:18px 24px 40px}
+.side{border-left:1px solid var(--line);padding:20px;display:flex;flex-direction:column;gap:22px}
+.side h3{font-size:13px;margin:0 0 8px;color:var(--mute);font-weight:600}
+.side .f{margin-bottom:10px}
+.side .f input,.side .f select{height:40px;font-size:15px}
+.hint{font-size:12px;color:var(--mute);margin:4px 0 10px}
+.bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:8px 0 4px}
+.bar i{display:block;height:100%;width:0;background:var(--red);transition:width .3s}
+.log{font-size:12px;color:var(--mute);min-height:1.5em;overflow-wrap:anywhere}
+.empty{color:var(--mute);font-size:14px}
+.side a{color:inherit}
+@media(max-width:980px){.wrap{grid-template-columns:1fr}.side{border-left:0;border-top:1px solid var(--line)}}
+</style>
+<div class="wrap">
+<main class="list">
+  <h2 id="resTitle" style="font-size:22px;margin:0 0 2px"></h2>
+  <p class="hint" id="resMeta"></p>
+  <div id="cards"><p class="empty">Gib Start, Ziel und Datum ein. Jede gefundene Verbindung bekommt für jeden Zug ein Pünktlichkeitszeugnis der letzten 30 Tage und eine Einschätzung, ob die Zugbindung wahrscheinlich fällt.</p></div>
+</main>
+<aside class="side">
+  <div>
+    <h3>Verspätungsdaten</h3>
+    <p class="empty" id="histInfo" style="font-size:13px;margin:0 0 8px">Lade …</p>
+    <p class="hint">Offene Daten der DB Timetables API (piebro/deutsche-bahn-data, CC BY 4.0). Ein Automatismus bereitet sie mehrmals im Monat neu auf; ausgewertet werden die letzten 30 Tage des Datensatzes.</p>
+  </div>
+  <div>
+    <h3>Annahmen</h3>
+    <div class="f"><label for="ust">Mindest-Umstiegszeit (min)</label><input type="number" id="ust" value="3" min="0" max="15"></div>
+    <div class="f"><label for="mid">„Mittel“ ab Chance (%)</label><input type="number" id="mid" value="25" min="5" max="90" step="5"></div>
+    <div class="f"><label for="high">„Hoch“ ab Chance (%)</label><input type="number" id="high" value="50" min="10" max="95" step="5"></div>
+  </div>
+  <div>
+    <h3>Über diese App</h3>
+    <p class="hint">Verbindungen: <a href="https://transitous.org/sources/">Transitous und seine Datenquellen</a>, Kartendaten © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>-Mitwirkende. Private, nicht-kommerzielle Nutzung, Quellcode offen. Kontakt: <span id="contactTxt"></span>. <span id="reqInfo"></span></p>
+    <p class="hint">Keine Gewähr. Laut bahn.de entfällt die Zugbindung ab 20 Minuten erwarteter Verspätung am Ziel und bei Zugausfall; den Hinweis im DB Navigator am besten per Screenshot sichern.</p>
+  </div>
+</aside>
+</div>
+</div>
+
+<style>
+.card{border:1px solid var(--line);border-radius:12px;margin-bottom:12px;overflow:hidden}
+.card.hi{border-color:var(--red);box-shadow:inset 4px 0 0 var(--red)}
+.card.mid{border-color:var(--amb);box-shadow:inset 4px 0 0 var(--amb)}
+.head{display:grid;grid-template-columns:150px minmax(0,1fr) 220px;gap:14px;padding:14px 16px;cursor:pointer;align-items:center}
+.head:hover{background:var(--panel)}
+.times{font-family:Archivo,sans-serif;font-size:22px;font-weight:700;white-space:nowrap;letter-spacing:-.01em}
+.times small{display:block;font:500 13px Inter,sans-serif;color:var(--mute)}
+.rt{font:600 12px Inter,sans-serif;color:var(--red);margin-left:4px}
+.trains{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:13px;white-space:nowrap}
+.chip b{font-weight:600}
+.chip .q{font-size:12px;color:var(--mute)}
+.chip.bad{border-color:var(--red)}
+.chip.bad .q{color:var(--red)}
+.via{font-size:12px;color:var(--mute);margin-top:6px;overflow-wrap:anywhere}
+.worst{font-size:12px;color:var(--mute);margin-top:6px}
+.worst b{color:var(--ink)}
+.wk{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;max-width:420px;margin:8px 0 2px}
+.wk div{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;color:var(--mute)}
+.wk .col{width:100%;height:44px;background:var(--line);border-radius:3px;position:relative;overflow:hidden}
+.wk .col i{position:absolute;left:0;right:0;bottom:0;background:var(--amb)}
+.wk .w .col i{background:var(--red)}
+.wk .t span{color:var(--ink);font-weight:700}
+.wk .na .col{background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px)}
+.tag{display:inline-block;margin:6px 6px 0 0;padding:2px 8px;border-radius:99px;font-size:12px;font-weight:600;background:var(--ambbg);color:var(--amb);white-space:nowrap}
+.verdict{text-align:right}
+.stamp{display:inline-block;border-radius:6px;padding:4px 10px;font-weight:700;font-size:13px;white-space:nowrap}
+.verdict .lbl{display:block;font-size:13px;font-weight:600;margin-top:4px}
+.verdict .lbl.hi{color:var(--red)}.verdict .lbl.mid{color:var(--amb)}.verdict .lbl.lo{color:var(--ok)}
+.stamp.hi{background:var(--red);color:#fff}
+.stamp.mid{background:var(--ambbg);color:var(--amb)}
+.stamp.lo{background:var(--okbg);color:var(--ok)}
+.verdict small{display:block;color:var(--mute);font-size:12px;margin-top:2px}
+.body{border-top:1px solid var(--line);padding:12px 16px 16px;background:var(--panel)}
+.leg{display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px;padding:10px 0;border-bottom:1px solid var(--line)}
+.leg:last-of-type{border-bottom:0}
+.leg .tm{font-family:Archivo,sans-serif;font-weight:700;white-space:nowrap}
+.leg .tm small{display:block;font:400 12px Inter,sans-serif;color:var(--mute)}
+.stats{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;margin:4px 0 6px}
+.stats b{font-family:Archivo,sans-serif}
+.days{display:flex;align-items:flex-end;gap:2px;height:40px;max-width:420px}
+.days i{flex:1;min-width:3px;background:var(--line);border-radius:1px 1px 0 0}
+.days i.l{background:var(--amb)}
+.days i.r{background:var(--red)}
+.days i.x{background:repeating-linear-gradient(45deg,var(--red) 0 2px,transparent 2px 4px);height:100%!important}
+.legend{font-size:11px;color:var(--mute);margin-top:3px}
+.xfer{font-size:12px;padding:6px 0;color:var(--mute)}
+.xfer.tight{color:var(--red);font-weight:600}
+.sum{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;margin-top:10px}
+.src{font-size:12px;color:var(--mute);margin-top:6px;overflow-wrap:anywhere}
+@media(max-width:700px){.head{grid-template-columns:1fr}.verdict{text-align:left}.leg{grid-template-columns:1fr}}
+</style>
+
+<script>
+/* ---------- Kernlogik, ohne Abhängigkeit vom Desktop ---------- */
+var TS = (function () {
+  const WALK = new Set(['WALK', 'FUSSWEG', 'TRANSFER']);
+  const pad = n => String(n).padStart(2, '0');
+  const pt = s => { if (!s) return null; const d = new Date(String(s).slice(0, 19)); return isNaN(d) ? null : d; };
+  const mins = ms => ms / 60000;
+  const hm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+  const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const ymdDate = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const daytype = d => { const w = d.getDay(); return w === 0 ? 'so' : w === 6 ? 'sa' : 'werktag'; };
+  const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+
+  function parseJourney(v) {
+    const legs = [];
+    for (const a of v.verbindungsAbschnitte || []) {
+      const vm = a.verkehrsmittel || {};
+      const typ = String(vm.typ || '').toUpperCase();
+      const dep = pt(a.abfahrtsZeitpunkt), arr = pt(a.ankunftsZeitpunkt);
+      if (!dep || !arr || isNaN(dep) || isNaN(arr)) continue;
+      legs.push({
+        depId: String(a.abfahrtsOrtExtId || ''), depName: a.abfahrtsOrt || '',
+        arrId: String(a.ankunftsOrtExtId || ''), arrName: a.ankunftsOrt || '',
+        dep, arr,
+        walk: WALK.has(typ) || (typ !== '' && typ !== 'PUBLICTRANSPORT'),
+        name: vm.name || vm.mittelText || '',
+        cat: String(vm.kategorie || vm.kurzText || '').toUpperCase(),
+        nummer: String(vm.nummer || ''),
+        stops: (a.halte || []).map(h => [String(h.extId || ''), pt(h.abfahrtsZeitpunkt)]).filter(s => s[0] && s[1])
+      });
+    }
+    const pub = legs.filter(l => !l.walk);
+    if (!pub.length) return null;
+    const price = (v.angebotsPreis || {}).betrag;
+    return {
+      legs, pub, dep: pub[0].dep, arr: pub[pub.length - 1].arr,
+      price: typeof price === 'number' ? price : null,
+      teilpreis: !!v.hasTeilpreis,
+      key: pub[0].dep.toISOString() + '|' + pub.map(l => l.name).join('|')
+    };
+  }
+
+  function summary(j) {
+    return j.pub.map((l, i) => {
+      if (!i) return l.name || l.cat;
+      const p = j.pub[i - 1];
+      return p.arrName.split(' (')[0] + ' ' + Math.round(mins(l.dep - p.arr)) + '′ › ' + (l.name || l.cat);
+    }).join('  ·  ');
+  }
+
+  class AltIndex {
+    constructor() { this.by = new Map(); this.sorted = new Map(); }
+    add(j) {
+      const fin = +j.arr;
+      for (const l of j.pub) {
+        const pts = [[l.depKey || l.depId, l.dep]].concat(l.stops);
+        for (const [sid, t] of pts) {
+          if (!this.by.has(sid)) this.by.set(sid, []);
+          this.by.get(sid).push([+t, fin]);
+        }
+      }
+      this.sorted.clear();
+    }
+    opts(sid) {
+      if (!this.sorted.has(sid)) {
+        const seen = new Set();
+        const lst = (this.by.get(sid) || []).filter(x => { const k = x[0] + ':' + x[1]; if (seen.has(k)) return false; seen.add(k); return true; })
+          .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        const deps = lst.map(x => x[0]); const suf = new Array(lst.length);
+        let best = Infinity;
+        for (let i = lst.length - 1; i >= 0; i--) { best = Math.min(best, lst[i][1]); suf[i] = best; }
+        this.sorted.set(sid, [deps, suf]);
+      }
+      return this.sorted.get(sid);
+    }
+    earliest(sid, ready) {
+      const [deps, suf] = this.opts(sid);
+      let lo = 0, hi = deps.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (deps[m] < ready) lo = m + 1; else hi = m; }
+      return lo < deps.length ? suf[lo] : null;
+    }
+    hasAfter(sid, t, horizonMin = 180) {
+      const [deps] = this.opts(sid);
+      const i = deps.findIndex(d => d >= +t);
+      return i >= 0 && mins(deps[i] - t) <= horizonMin;
+    }
+  }
+
+  /* Historie: rows = [{eva,tt,tn,ln,dep_d,arr_d,dep_hm,arr_hm,dd,ad,dcx,acx}] */
+  function makeHistory(rows, poolRows) {
+    const byEva = new Map();
+    for (const r of rows) { if (!byEva.has(r.eva)) byEva.set(r.eva, []); byEva.get(r.eva).push(r); }
+    const pools = new Map();
+    for (const r of poolRows || []) {
+      if (!pools.has(r.tt)) pools.set(r.tt, []);
+      const d = r.dd ?? r.ad ?? 0, a = r.ad ?? d;
+      pools.get(r.tt).push({ dep: Math.max(0, d), arr: a, cx: !!r.cx });
+    }
+    return { byEva, pools, cache: new Map(), empty: rows.length === 0 && pools.size === 0 };
+  }
+
+  function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+
+  function pool(H, cat) {
+    const p = H.pools.get(cat);
+    if (p && p.length >= 200) return p;
+    if (!H.pools.has('__fallback')) {
+      const r = rng(1), out = [];
+      for (let i = 0; i < 2000; i++) { const d = Math.max(0, -Math.log(1 - r()) * 4 - 1); out.push({ dep: d, arr: d + (r() - .5) * 4, cx: r() < .02 }); }
+      H.pools.set('__fallback', out);
+    }
+    return H.pools.get('__fallback');
+  }
+
+  function legSamples(H, leg, dtype) {
+    const ck = [leg.depId, leg.arrId, leg.cat, leg.nummer, hm(leg.dep), hm(leg.arr), dtype].join('|');
+    if (H.cache.has(ck)) return H.cache.get(ck);
+    const res = legSamples0(H, leg, dtype);
+    H.cache.set(ck, res);
+    return res;
+  }
+
+  function legSamples0(H, leg, dtype) {
+    if (H.empty) return [pool(H, leg.cat), 'pauschal (keine Historie geladen)'];
+    const depRows = H.byEva.get(leg.depId) || [], arrRows = H.byEva.get(leg.arrId) || [];
+    let dr = [], ar = [], how = '';
+    if (leg.nummer && leg.cat) {
+      dr = depRows.filter(r => r.tn === leg.nummer && r.tt === leg.cat);
+      ar = arrRows.filter(r => r.tn === leg.nummer && r.tt === leg.cat);
+      if (!dr.length && !ar.length && leg.nummer.length >= 3) {
+        // Gattung heißt in den Daten oft anders (z. B. „ME“ statt „RB“): nur über die Zugnummer
+        dr = depRows.filter(r => r.tn === leg.nummer); ar = arrRows.filter(r => r.tn === leg.nummer);
+      }
+      how = (leg.name || leg.cat) + (leg.name && leg.name.includes(leg.nummer) ? '' : ' (' + leg.nummer + ')');
+    }
+    if (!dr.length && !ar.length) {
+      const dh = hm(leg.dep), ah = hm(leg.arr), ln = (leg.name || '').toUpperCase().replace(/\s/g, '');
+      let d1 = depRows.filter(r => r.dep_hm === dh), a1 = arrRows.filter(r => r.arr_hm === ah);
+      const m = r => r.tt === leg.cat || (ln && r.ln === ln);
+      const d2 = d1.filter(m), a2 = a1.filter(m);
+      if (d2.length || a2.length) { d1 = d2; a1 = a2; }
+      dr = d1; ar = a1; how = (leg.name || leg.cat) + ' über Fahrplanzeit';
+    }
+    if (!dr.length && !ar.length) return [pool(H, leg.cat), 'pauschal (Zug nicht gefunden)'];
+    const off = Math.round((ymdDate(ymd(leg.arr)) - ymdDate(ymd(leg.dep))) / 864e5);
+    const deps = new Map(), arrs = new Map();
+    for (const r of dr) if (r.dep_d) deps.set(r.dep_d, [r.dd, r.dcx]);
+    for (const r of ar) if (r.arr_d) { const d = ymdDate(r.arr_d); d.setDate(d.getDate() - off); arrs.set(ymd(d), [r.ad, r.acx]); }
+    const all = [];
+    for (const day of new Set([...deps.keys(), ...arrs.keys()])) {
+      let [dd, dcx] = deps.get(day) || [null, false];
+      let [ad, acx] = arrs.get(day) || [null, false];
+      if (dd == null && ad == null && !(dcx || acx)) continue;
+      if (dd == null) dd = ad || 0;
+      if (ad == null) ad = dd;
+      all.push([day, { day, dep: Math.max(0, dd), arr: ad, cx: !!(dcx || acx) }]);
+    }
+    if (String(dtype).startsWith('wd:')) {
+      // nur Tage mit demselben Wochentag wie die Fahrt dieses Zuges
+      const wd = +dtype.slice(3), names = ['Sonntage','Montage','Dienstage','Mittwoche','Donnerstage','Freitage','Samstage'];
+      const use = all.filter(([d]) => ymdDate(d).getDay() === wd).map(x => x[1]);
+      if (use.length < 3) return [pool(H, leg.cat), 'pauschal (nur ' + use.length + ' ' + names[wd] + ' für ' + how + ')'];
+      return [use, how + ': ' + use.length + ' ' + names[wd]];
+    }
+    const same = dtype === '*' ? [] : all.filter(([d]) => daytype(ymdDate(d)) === dtype).map(x => x[1]);
+    const use = same.length >= 10 ? same : all.map(x => x[1]);
+    if (dtype === '*' && use.length >= 1 && use.length < 5) return [use, how + ': nur ' + use.length + ' Tage'];
+    if (use.length < 5) return [pool(H, leg.cat), 'pauschal (nur ' + use.length + ' Tage für ' + how + ')'];
+    return [use, how + ': ' + use.length + ' Tage' + (use === same ? ', gleicher Tagestyp' : ', alle Tage')];
+  }
+
+  function legHistory(H, leg, mode) {
+    // mode 'all': alle Tage; mode 'wd': nur derselbe Wochentag wie die Fahrt
+    const dt = mode === 'wd' ? 'wd:' + leg.dep.getDay() : '*';
+    const ck = 'hist|' + dt + '|' + [leg.depId, leg.arrId, leg.cat, leg.nummer, hm(leg.dep), hm(leg.arr)].join('|');
+    if (H.cache.has(ck)) return H.cache.get(ck);
+    const [s, info] = legSamples0(H, leg, dt);
+    const res = { samples: s, info, pauschal: /^pauschal/.test(info) };
+    H.cache.set(ck, res);
+    return res;
+  }
+
+  function trainStats(samples) {
+    const n = samples.length; if (!n) return null;
+    const ok = samples.filter(s => !s.cx), arr = ok.map(s => s.arr);
+    const avg = arr.length ? arr.reduce((a, b) => a + Math.max(0, b), 0) / arr.length : 0;
+    return { n, avg, ontime: ok.filter(s => s.arr < 6).length / n, p20: samples.filter(s => s.cx || s.arr >= 20).length / n,
+      p60: samples.filter(s => !s.cx && s.arr >= 60).length / n, pcx: samples.filter(s => s.cx).length / n,
+      days: samples.filter(s => s.day).slice().sort((a, b) => a.day < b.day ? -1 : 1) };
+  }
+
+  function simulate(j, H, alts, transferMin, n = 3000, seed = 1, taktMin = 60, mode = 'all') {
+    const R = rng(seed);
+    const pick = a => a[Math.floor(R() * a.length)];
+    const legs = j.pub;
+    const sams = [], infos = [];
+    const d0 = ymdDate(ymd(legs[0].dep));
+    const dtOf = l => {
+      if (mode === 'wd') return 'wd:' + l.dep.getDay();
+      if (String(mode).startsWith('fix:')) {   // fester Wochentag der Abfahrt, Folgetage mitgezählt
+        const off = Math.round((ymdDate(ymd(l.dep)) - d0) / 864e5);
+        return 'wd:' + ((+mode.slice(4) + off) % 7);
+      }
+      return '*';
+    };
+    for (const l of legs) { const [s, i] = legSamples(H, l, dtOf(l)); sams.push(s); infos.push(i); }
+    const pubIdx = j.legs.map((l, i) => l.walk ? -1 : i).filter(i => i >= 0);
+    const need = [0], slack = [];
+    for (let k = 1; k < legs.length; k++) {
+      const walk = j.legs.slice(pubIdx[k - 1] + 1, pubIdx[k]).filter(l => l.walk).reduce((s, l) => s + mins(l.arr - l.dep), 0);
+      const nd = Math.max(transferMin, walk);
+      need.push(nd); slack.push(mins(legs[k].dep - legs[k - 1].arr) - nd);
+    }
+    const planned = +legs[legs.length - 1].arr;
+    let assumed = false;
+    const repl = (sid, ready, sched) => {
+      const a = alts.earliest(sid, ready);
+      if (a == null) { assumed = true; return planned + taktMin * 60e3 + Math.max(0, ready - sched); }
+      return a;
+    };
+    let n20 = 0, n60 = 0, n120 = 0, ncx = 0, nmiss = 0; const ds = [];
+    for (let it = 0; it < n; it++) {
+      let fin = null, cx = false;
+      const s0 = pick(sams[0]);
+      if (s0.cx) { cx = true; fin = repl(legs[0].depKey || legs[0].depId, +legs[0].dep + 60e3, +legs[0].dep); }
+      else {
+        let arrT = +legs[0].arr + s0.arr * 60e3;
+        for (let k = 1; k < legs.length; k++) {
+          const sk = pick(sams[k]);
+          const ready = arrT + need[k] * 60e3;
+          const depA = +legs[k].dep + sk.dep * 60e3;
+          if (sk.cx || ready > depA) {
+            if (sk.cx) cx = true; else nmiss++;
+            fin = repl(legs[k].depKey || legs[k].depId, Math.max(ready, +legs[k].dep + 60e3), +legs[k].dep);
+            break;
+          }
+          arrT = +legs[k].arr + sk.arr * 60e3;
+        }
+        if (fin == null) fin = arrT;
+      }
+      const d = mins(fin - planned);
+      ds.push(d); if (cx) ncx++;
+      if (d >= 20 || cx) n20++;
+      if (d >= 60) n60++;
+      if (d >= 120) n120++;
+    }
+    ds.sort((a, b) => a - b);
+    return { j, p20: n20 / n, p60: n60 / n, p120: n120 / n, pcx: ncx / n, pmiss: nmiss / n,
+      median: ds[ds.length >> 1], data: infos.join(' / '), legInfo: infos, legSamples: sams, slack: slack.length ? Math.min(...slack) : null, assumed };
+  }
+
+  function rank(rs, mode, maxPrice, minP) {
+    let out = rs.filter(r => r.j.price != null && (maxPrice == null || r.j.price <= maxPrice));
+    if (mode === 'vorrat') {
+      out = out.filter(r => r.p20 > 0 && r.p20 >= minP);
+      out.sort((a, b) => a.j.price / a.p20 - b.j.price / b.p20 || b.p20 - a.p20);
+    } else {
+      out = out.filter(r => r.p60 >= minP);
+      out.sort((a, b) => b.p60 - a.p60 || b.p120 - a.p120 || a.j.price - b.j.price);
+    }
+    return out;
+  }
+
+  function inWindows(d, wins) {
+    if (!wins.length) return true;
+    const h = d.getHours() + d.getMinutes() / 60;
+    return wins.some(([a, b]) => h >= a && h < b);
+  }
+
+  return { parseJourney, summary, AltIndex, makeHistory, legSamples, legHistory, trainStats, simulate, rank, inWindows, hm, ymd, ymdDate, pad, WD, mins };
+})();
+
+</script>
+
+<script type="module">
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const q = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
+const sqlq = s => "'" + String(s).replace(/'/g, "''") + "'";
+const pct = x => Math.round(x * 100) + ' %';
+const fmtDur = m => Math.floor(m / 60) + ':' + TS.pad(Math.round(m % 60)) + ' h';
+
+const API = 'https://api.transitous.org/api';
+
+let last = null, busy = false;
+let calcMode = 'all';
+const WDA = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+function setCalc(m, save) {
+  calcMode = m;
+  document.querySelectorAll('.seg [data-m]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.m === m)));
+  if (last) { compute(); render(); }
+  if (save) saveSettings();
+}
+document.querySelectorAll('.seg [data-m]').forEach(b => b.onclick = () => setCalc(b.dataset.m, true));
+function wdLabel() { const d = TS.ymdDate($('#day').value || TS.ymd(new Date())); $('#wdBtn').textContent = 'gleichem Wochentag (' + WDA[d.getDay()].slice(0, 2) + ')'; }
+$('#day').addEventListener('change', wdLabel); wdLabel();
+
+/* ---------- Formular ---------- */
+{ const t = new Date(); t.setDate(t.getDate() + 1); $('#day').value = TS.ymd(t); wdLabel(); }
+function syncRange(e) {
+  let a = +$('#rA').value, b = +$('#rB').value;
+  if (a >= b) { if (e && e.target.id === 'rA') { a = b - 1; $('#rA').value = a; } else { b = a + 1; $('#rB').value = b; } }
+  $('#hA').textContent = a + ':00'; $('#hB').textContent = b + ':00';
+  $('#fill').style.left = (a / 24 * 100) + '%'; $('#fill').style.width = ((b - a) / 24 * 100) + '%';
+}
+$('#rA').oninput = syncRange; $('#rB').oninput = syncRange; syncRange();
+$('#swap').onclick = () => {
+  const a = $('#from'), b = $('#to'), va = a.value, pa = a.dataset.pick;
+  a.value = b.value; b.value = va;
+  if (b.dataset.pick) a.dataset.pick = b.dataset.pick; else delete a.dataset.pick;
+  if (pa) b.dataset.pick = pa; else delete b.dataset.pick;
+};
+$('#sort').onchange = () => render();
+['#mid', '#high'].forEach(s => $(s).onchange = () => render());
+$('#ust').onchange = () => { if (last) { compute(); render(); } };
+const status = (t, err) => { $('#status').textContent = t; $('#status').className = 'status' + (err ? ' err' : ''); };
+const level = p => { const v = Math.round(p * 100); return v >= (+$('#high').value || 50) ? 'hi' : v >= (+$('#mid').value || 25) ? 'mid' : 'lo'; };
+
+/* ---------- Grundlagen (Web) ---------- */
+const CONTACT = 'mikro.reissleine-72@icloud.com';
+$('#contactTxt').textContent = CONTACT;
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('ts:' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('ts:' + k, JSON.stringify(v)); } catch {} }
+};
+function lock(on) { document.querySelectorAll('#app button, #app input, #app select').forEach(e => e.disabled = on); }
+function saveSettings() {
+  const p = s => { try { return JSON.parse($(s).dataset.pick || 'null'); } catch { return null; } };
+  store.set('settings', { from: p('#from'), to: p('#to'), via: $('#via').value.trim() ? p('#via') : null, viaX: $('#viaX').checked, calc: calcMode,
+    ust: $('#ust').value, mid: $('#mid').value, high: $('#high').value });
+}
+function loadSettings() {
+  const s = store.get('settings', {});
+  if (s.from) { $('#from').value = s.from.name; $('#from').dataset.pick = JSON.stringify(s.from); }
+  if (s.to) { $('#to').value = s.to.name; $('#to').dataset.pick = JSON.stringify(s.to); }
+  if (s.via) { $('#via').value = s.via.name; $('#via').dataset.pick = JSON.stringify(s.via); }
+  if (typeof s.viaX === 'boolean') $('#viaX').checked = s.viaX;
+  for (const k of ['ust', 'mid', 'high']) if (s[k]) $('#' + k).value = s[k];
+  if (s.calc === 'wd' || s.calc === 'all') setCalc(s.calc, false);
+}
+['#ust', '#mid', '#high', '#viaX'].forEach(x => $(x).addEventListener('change', () => saveSettings()));
+
+/* Transitous: gedrosselt, gezählt, kurz zwischengespeichert */
+let chain = Promise.resolve(), lastReq = 0;
+const memo = new Map();
+function reqLog(kind) {
+  const today = TS.ymd(new Date());
+  let l = store.get('anfragen', {}); if (l.day !== today) l = { day: today, plan: 0, geocode: 0 };
+  if (kind) { l[kind] = (l[kind] || 0) + 1; store.set('anfragen', l); }
+  return l;
+}
+function showReqs() { $('#reqInfo').textContent = `Heute: ${reqLog().plan} Verbindungsabfragen.`; }
+function transitous(path, params, ttlMin) {
+  const job = chain.then(() => transitous0(path, params, ttlMin));
+  chain = job.catch(() => {});
+  return job;
+}
+async function transitous0(path, params, ttlMin) {
+  const url = API + path + '?' + new URLSearchParams(params).toString();
+  const hit = memo.get(url);
+  if (hit && Date.now() - hit.t < ttlMin * 60e3) return hit.v;
+  try { const c = JSON.parse(sessionStorage.getItem('t:' + url) || 'null'); if (c && Date.now() - c.t < ttlMin * 60e3) { memo.set(url, c); return c.v; } } catch {}
+  const w = 700 - (Date.now() - lastReq); if (w > 0) await sleep(w);
+  lastReq = Date.now();
+  let r;
+  try { r = await fetch(url, { headers: { Accept: 'application/json' } }); }
+  catch { throw new Error('Transitous nicht erreichbar. Besteht eine Internetverbindung?'); }
+  if (r.status === 429) throw new Error('Transitous meldet zu viele Anfragen. Bitte später erneut suchen.');
+  if (!r.ok) throw new Error('Transitous HTTP ' + r.status);
+  const v = await r.json();
+  const e = { t: Date.now(), v }; memo.set(url, e);
+  try { sessionStorage.setItem('t:' + url, JSON.stringify(e)); } catch {}
+  reqLog(path.includes('plan') ? 'plan' : 'geocode'); showReqs();
+  return v;
+}
+
+/* ---------- Bahnhofsvorschläge ---------- */
+function suggest(inp, box) {
+  let t = null, seq = 0;
+  inp.addEventListener('input', () => {
+    delete inp.dataset.pick; clearTimeout(t);
+    const v = inp.value.trim(); if (v.length < 3) { box.hidden = true; return; }
+    t = setTimeout(async () => {
+      const my = ++seq;
+      try {
+        const r = (await transitous('/v1/geocode', { text: v, type: 'STOP', numResults: '8', language: 'de' }, 1440)) || [];
+        if (my !== seq || inp.value.trim() !== v) return;
+        const list = r.filter(m => m.type === 'STOP').map(m => ({ name: m.name, id: m.id, area: ((m.areas || []).find(a => a.default) || {}).name || m.country || '' }));
+        box.innerHTML = list.map((s, i) => `<button type="button" data-i="${i}">${esc(s.name)}<small>${esc(s.area)}</small></button>`).join('');
+        box.hidden = !list.length;
+        box.querySelectorAll('button').forEach(b => b.onmousedown = e => { e.preventDefault(); const s = list[+b.dataset.i]; inp.value = s.name; inp.dataset.pick = JSON.stringify(s); box.hidden = true; });
+      } catch (e) { box.hidden = true; status(e.message, true); }
+    }, 450);
+  });
+  inp.addEventListener('blur', () => setTimeout(() => box.hidden = true, 150));
+}
+suggest($('#from'), $('#sFrom')); suggest($('#to'), $('#sTo')); suggest($('#via'), $('#sVia'));
+$('#via').addEventListener('input', () => { if (!$('#via').value.trim()) delete $('#via').dataset.pick; });
+async function pickOf(inp) {
+  if (inp.dataset.pick) return JSON.parse(inp.dataset.pick);
+  const v = inp.value.trim(); if (!v) return null;
+  const r = (await transitous('/v1/geocode', { text: v, type: 'STOP', numResults: '1', language: 'de' }, 1440)) || [];
+  return r[0] ? { name: r[0].name, id: r[0].id } : null;
+}
+
+/* ---------- Verspätungsdaten (vorbereitete Häppchen pro Zug) ---------- */
+let meta = null, pools = null;
+const shards = new Map();
+async function loadMeta() {
+  try {
+    const r = await fetch('data/meta.json', { cache: 'no-cache' });
+    if (!r.ok) throw 0;
+    meta = await r.json();
+  } catch { meta = null; }
+  const fmt = s => s ? s.split('-').reverse().join('.') : '';
+  $('#histInfo').textContent = meta ? `Ausgewertet: ${fmt(meta.from)} bis ${fmt(meta.to)}` : 'Noch keine Daten veröffentlicht. Läuft der GitHub-Automatismus?';
+  $('#histPill').textContent = meta ? `Pünktlichkeit: ${fmt(meta.from)}–${fmt(meta.to)}` : 'Keine Verspätungsdaten';
+  $('#histPill').className = 'pill' + (meta ? ' ok' : '');
+}
+function shard(n) {
+  if (!shards.has(n)) shards.set(n, fetch(`data/t/${n}.json?v=${meta.to}`).then(r => r.ok ? r.json() : {}).catch(() => ({})));
+  return shards.get(n);
+}
+async function loadPools() {
+  if (pools) return pools;
+  try { const r = await fetch(`data/pools.json?v=${meta.to}`); pools = r.ok ? await r.json() : {}; } catch { pools = {}; }
+  return pools;
+}
+const norm = s => String(s || '').toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .replace(/\bhauptbahnhof\b/g, 'hbf').replace(/\(.*?\)/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+function matchIn(list, name) {
+  // list: [{n, ...}] – bester Treffer für einen Bahnhofsnamen
+  const n = norm(name); if (!n) return null;
+  const alt = n.replace(/^(hbf|bahnhof) (.+)$/, '$2 hbf');
+  const pick = l => l.sort((a, b) => a.n.length - b.n.length)[0] || null;
+  for (const k of [n, alt]) {
+    const m = pick(list.filter(s => s.n === k)) || pick(list.filter(s => s.n.startsWith(k + ' ') || k.startsWith(s.n + ' ')));
+    if (m) return m;
+  }
+  const first = n.split(' ')[0];
+  return pick(list.filter(s => s.n.includes(n))) || pick(list.filter(s => s.n.split(' ')[0] === first && /hbf/.test(s.n) && /hbf/.test(n))) || null;
+}
+async function loadHistory(journeys) {
+  if (!meta) return TS.makeHistory([], []);
+  const legs = journeys.flatMap(j => j.pub).filter(l => /^\d{2,6}$/.test(l.nummer));
+  const need = [...new Set(legs.map(l => +l.nummer % (meta.shards || 500)))];
+  const loaded = await Promise.all(need.map(n => shard(n).then(d => [n, d])));
+  const byShard = new Map(loaded);
+  const rows = [], used = new Set();
+  for (const l of legs) {
+    const recs = (byShard.get(+l.nummer % (meta.shards || 500)) || {})[l.nummer] || [];
+    if (!recs.length) continue;
+    // passenden Datensatz wählen: gleiche Gattung bevorzugt, sonst der mit passenden Halten
+    let best = null;
+    for (const rec of recs.slice().sort((a, b) => (b.t === l.cat) - (a.t === l.cat))) {
+      const st = rec.s.map(x => ({ eva: x[0], name: x[1], n: norm(x[1]), x }));
+      const d = matchIn(st, l.depName), a = matchIn(st, l.arrName);
+      if (d || a) { best = { rec, d, a }; break; }
+    }
+    if (!best) continue;
+    l.cat = best.rec.t; l.depId = best.d?.eva || ''; l.arrId = best.a?.eva || '';
+    for (const st of [best.d, best.a]) {
+      if (!st) continue;
+      const key = l.nummer + '|' + best.rec.t + '|' + st.eva; if (used.has(key)) continue; used.add(key);
+      const [eva, , , p, a, c] = st.x, P = p.split(','), A = a.split(',');
+      meta.days.forEach((day, i) => {
+        if (c[i] === '-' || c[i] == null) return;
+        rows.push({ eva, tt: best.rec.t, tn: l.nummer, ln: null, dep_d: day, arr_d: day, dep_hm: null, arr_hm: null,
+          dd: P[i] === '' || P[i] == null ? null : +P[i], ad: A[i] === '' || A[i] == null ? null : +A[i], dcx: c[i] === '1', acx: c[i] === '1' });
+      });
+    }
+  }
+  const pl = await loadPools(), poolRows = [];
+  for (const [tt, arr] of Object.entries(pl)) for (const [dd, ad, cx] of arr) poolRows.push({ tt, dd, ad, cx: !!cx });
+  for (const j of journeys) for (const l of j.pub) l.unknownStation = !l.depId || !l.arrId;
+  return TS.makeHistory(rows, poolRows);
+}
+
+/* ---------- Verbindungssuche ---------- */
+function toJourney(it) {
+  const legs = [];
+  for (const l of it.legs || []) {
+    const sd = new Date(l.scheduledStartTime || l.startTime), se = new Date(l.scheduledEndTime || l.endTime);
+    if (isNaN(sd) || isNaN(se)) continue;
+    const walk = l.mode === 'WALK' || (!l.tripId && !l.displayName && !l.routeShortName);
+    const name = String(l.displayName || l.tripShortName || l.routeShortName || '').trim();
+    const m = /^([A-Za-zÄÖÜäöü]+)\s*([0-9]+)?/.exec(name);
+    const tnum = /(\d{2,6})\s*\)?\s*$/.exec(String(l.tripShortName || '')) || /\((\d{2,6})\)\s*$/.exec(name);
+    legs.push({
+      walk, name, cat: m ? m[1].toUpperCase() : '', nummer: tnum ? tnum[1].replace(/^0+/, '') : (m && m[2] ? m[2] : ''),
+      depName: l.from.name, arrName: l.to.name, depKey: norm(l.from.name), arrKey: norm(l.to.name),
+      depId: '', arrId: '', dep: sd, arr: se,
+      rtDep: l.realTime ? Math.round((new Date(l.startTime) - sd) / 6e4) : null,
+      rtArr: l.realTime ? Math.round((new Date(l.endTime) - se) / 6e4) : null,
+      cancelled: !!l.cancelled, headsign: l.headsign || '', agency: l.agencyName || '',
+      stops: (l.intermediateStops || []).map(s => [norm(s.name), new Date(s.scheduledDeparture || s.departure)]).filter(s => s[0] && !isNaN(s[1])),
+      unknownStation: false
+    });
+  }
+  const pub = legs.filter(l => !l.walk);
+  if (!pub.length) return null;
+  return { legs, pub, dep: pub[0].dep, arr: pub[pub.length - 1].arr, price: null, teilpreis: false, key: pub.map(l => l.name + '@' + l.dep.getTime()).join('|') };
+}
+
+$('#form').onsubmit = async e => {
+  e.preventDefault();
+  if (busy) return;
+  const day = $('#day').value; if (!day) return status('Bitte Datum wählen.', true);
+  busy = true; lock(true);
+  try {
+    status('Suche Bahnhöfe …');
+    const a = await pickOf($('#from')), b = await pickOf($('#to'));
+    if (!a || !b) throw new Error('Bahnhof nicht gefunden. Bitte aus den Vorschlägen wählen.');
+    const v = $('#via').value.trim() ? await pickOf($('#via')) : null;
+    if ($('#via').value.trim() && !v) throw new Error('Umstiegsbahnhof nicht gefunden. Bitte aus den Vorschlägen wählen.');
+    if (v) { $('#via').value = v.name; $('#via').dataset.pick = JSON.stringify(v); }
+    $('#from').value = a.name; $('#from').dataset.pick = JSON.stringify(a);
+    $('#to').value = b.name; $('#to').dataset.pick = JSON.stringify(b);
+    saveSettings();
+    const hA = +$('#rA').value, hB = +$('#rB').value;
+    const start = TS.ymdDate(day); start.setHours(hA, 0, 0, 0);
+    const end = TS.ymdDate(day); end.setHours(hB, 0, 0, 0);
+    // für Ersatzverbindungen nach verpasstem Anschluss: bis 3 h nach Fensterende mitsuchen
+    const searchEnd = new Date(+end + 3 * 3600e3);
+    const params = { fromPlace: a.id, toPlace: b.id, time: start.toISOString(), searchWindow: String(Math.round((searchEnd - start) / 1000)),
+      detailedLegs: 'false', detailedTransfers: 'false', joinInterlinedLegs: 'true', language: 'de' };
+    if ($('#maxT').value !== '') params.maxTransfers = $('#maxT').value;
+    if (v) { params.via = v.id; params.viaMinimumStay = $('#viaX').checked ? '1' : '0'; if ($('#viaX').checked && params.maxTransfers === '0') delete params.maxTransfers; }
+    const seen = new Set(), its = [];
+    let cursor = null;
+    for (let page = 0; page < 5; page++) {
+      status(`Frage Transitous ab${page ? ' (Seite ' + (page + 1) + ')' : ''} …`);
+      const res = await transitous('/v6/plan', cursor ? { ...params, pageCursor: cursor } : params, 30);
+      let fresh = 0, lastDep = 0;
+      for (const it of res.itineraries || []) {
+        const j = toJourney(it); if (!j) continue;
+        lastDep = Math.max(lastDep, +j.dep);
+        if (seen.has(j.key)) continue; seen.add(j.key); fresh++; its.push(j);
+      }
+      cursor = res.nextPageCursor;
+      if (!cursor || !fresh || lastDep >= +searchEnd) break;
+    }
+    status('Lese Pünktlichkeit der letzten 30 Tage …');
+    const alts = new TS.AltIndex(); its.forEach(j => alts.add(j));
+    const shown = its.filter(j => j.dep >= start && j.dep < end);
+    const H = await loadHistory(shown);
+    last = { shown, H, alts, res: [], a, b, v, viaX: $('#viaX').checked, day, hA, hB, histEmpty: H.empty };
+    compute();
+    render();
+    status(`${shown.length} Verbindungen gefunden.` + (H.empty ? ' Ohne Verspätungsdaten nur grobe Schätzung.' : ''), H.empty);
+  } catch (err) { status(err.message || String(err), true); }
+  busy = false; lock(false);
+};
+
+function compute() {
+  const ust = Math.max(0, +$('#ust').value || 0);
+  last.res = last.shown.map((j, i) => {
+    const r = TS.simulate(j, last.H, last.alts, ust, 3000, i + 1, 60, calcMode);
+    r.trains = j.pub.map(l => { const h = TS.legHistory(last.H, l, calcMode); return { ...h, stats: h.pauschal ? null : TS.trainStats(h.samples) }; });
+    // jede Abfahrts-Wochentag einzeln aus den Fahrten der letzten Wochen
+    r.weekdays = [];
+    if (!last.histEmpty) for (let wd = 0; wd < 7; wd++) {
+      const w = TS.simulate(j, last.H, last.alts, ust, 1000, 100 + i * 7 + wd, 60, 'fix:' + wd);
+      if (w.legInfo.some(x => /^pauschal/.test(x))) continue;
+      const n = Math.min(...w.legInfo.map(x => +((/: (\d+) /.exec(x) || [])[1] || 0)));
+      r.weekdays.push({ wd, p20: w.p20, p60: w.p60, median: w.median, n });
+    }
+    r.worst = r.weekdays.length >= 2 ? r.weekdays.slice().sort((a, b) => b.p20 - a.p20 || b.median - a.median)[0] : null;
+    return r;
+  });
+}
+
+/* ---------- Darstellung ---------- */
+const WDL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+function daysStrip(st) {
+  if (!st || !st.days.length) return '';
+  const bars = st.days.map(s => {
+    const v = s.cx ? 60 : Math.max(0, Math.min(60, s.arr)), cls = s.cx ? 'x' : s.arr >= 20 ? 'r' : s.arr >= 6 ? 'l' : '';
+    const t = s.day.split('-').reverse().join('.') + ': ' + (s.cx ? 'Ausfall' : '+' + Math.round(s.arr) + ' min');
+    return `<i class="${cls}" style="height:${Math.max(6, v / 60 * 100)}%" title="${esc(t)}"></i>`;
+  }).join('');
+  return `<div class="days" aria-label="Verspätung je Tag">${bars}</div><div class="legend">${esc(st.days[0].day.split('-').reverse().join('.'))} bis ${esc(st.days[st.days.length - 1].day.split('-').reverse().join('.'))} · grau pünktlich, bernstein ab 6 min, rot ab 20 min, schraffiert Ausfall</div>`;
+}
+function render() {
+  if (!last) return;
+  const d = TS.ymdDate(last.day);
+  $('#resTitle').textContent = `${last.a.name} › ${last.b.name}` + (last.v ? ` über ${last.v.name}` : '');
+  $('#resMeta').textContent = `${WDL[d.getDay()]}, ${TS.pad(d.getDate())}.${TS.pad(d.getMonth() + 1)}.${d.getFullYear()} · Abfahrt ${last.hA}:00 bis ${last.hB}:00 Uhr · ${last.res.length} Verbindungen` + (meta ? ` · Pünktlichkeit ${meta.from.split('-').reverse().join('.')} bis ${meta.to.split('-').reverse().join('.')}` + (calcMode === 'wd' ? `, nur ${WDA[d.getDay()]}e (je Zug etwa 4 Tage, daher grobe Einschätzung)` : ', alle Tage') : '');
+  const avgOn = r => { const s = r.trains.map(t => t.stats).filter(Boolean); return s.length ? s.reduce((a, x) => a + x.ontime, 0) / s.length : -1; };
+  const rs = last.res.slice();
+  const so = $('#sort').value;
+  if (so === 'zb') rs.sort((a, b) => b.p20 - a.p20);
+  else if (so === 'p60') rs.sort((a, b) => b.p60 - a.p60);
+  else if (so === 'punkt') rs.sort((a, b) => avgOn(b) - avgOn(a));
+  else rs.sort((a, b) => a.j.dep - b.j.dep);
+  if (!rs.length) { $('#cards').innerHTML = '<p class="empty">Keine Verbindung im gewählten Zeitraum gefunden.</p>'; return; }
+  $('#cards').innerHTML = rs.map((r, k) => {
+    const j = r.j, lv = level(r.p20);
+    const label = lv === 'hi' ? 'Zugbindung fällt wahrscheinlich' : lv === 'mid' ? 'Zugbindung fällt möglicherweise' : 'Zugbindung bleibt eher';
+    const rtd = j.pub[0].rtDep, rta = j.pub[j.pub.length - 1].rtArr;
+    const chips = j.pub.map((l, i) => {
+      const st = r.trains[i].stats;
+      const bad = st && (st.p20 >= .25 || st.ontime < .6);
+      const qtxt = st ? `${pct(st.ontime)} pünktlich` : (j.pub[i].unknownStation ? 'Bahnhof unbekannt' : 'keine Daten');
+      return `<span class="chip${bad ? ' bad' : ''}${l.cancelled ? ' bad' : ''}"><b>${esc(l.name || l.cat)}</b><span class="q">${l.cancelled ? 'fällt aus' : esc(qtxt)}</span></span>`;
+    }).join('');
+    const via = j.pub.slice(1).map((l, i) => { const p = j.pub[i]; return `${esc(p.arrName)} (${Math.round((l.dep - p.arr) / 6e4)} min)`; }).join(' · ');
+    const gaps = j.pub.slice(1).map((l, i) => Math.round((l.dep - j.pub[i].arr) / 6e4));
+    const tight = gaps.filter(g => g < 10);
+    const tag = tight.length ? `<span class="tag">Knapper Umstieg (${Math.min(...tight)} min)</span>` : '';
+    const legs = j.pub.map((l, i) => {
+      const st = r.trains[i].stats, prev = j.pub[i - 1];
+      const x = i ? (() => { const b = Math.round((l.dep - prev.arr) / 6e4); return `<div class="xfer${b < 10 ? ' tight' : ''}">Umstieg in ${esc(prev.arrName)}: ${b} min${b < 10 ? ' · knapper Umstieg' : ''}</div>`; })() : '';
+      const stats = st ? `<div class="stats"><span>pünktlich am Ausstieg (unter 6 min): <b>${pct(st.ontime)}</b></span><span>Ø Verspätung: <b>${Math.round(st.avg)} min</b></span><span>ab 20 min: <b>${pct(st.p20)}</b></span><span>ab 60 min: <b>${pct(st.p60)}</b></span><span>Ausfälle: <b>${pct(st.pcx)}</b></span><span>${calcMode === 'wd' ? 'gleiche Wochentage' : 'Tage'}: <b>${st.n}</b></span></div>${daysStrip(st)}`
+        : `<div class="stats">Keine Vergangenheitsdaten für diesen Zug: ${esc(r.trains[i].info)}</div>`;
+      const rt = l.rtDep != null && (l.rtDep || l.rtArr) ? ` <span class="rt">aktuell +${Math.max(l.rtDep, l.rtArr)} min</span>` : '';
+      return `${x}<div class="leg"><div class="tm">${TS.hm(l.dep)} – ${TS.hm(l.arr)}${rt}<small>${esc(l.name)}${l.headsign ? ' nach ' + esc(l.headsign) : ''}</small></div><div><div>${esc(l.depName)} › ${esc(l.arrName)}${l.cancelled ? ' <b class="rt">fällt aus</b>' : ''}</div>${stats}</div></div>`;
+    }).join('');
+    return `<article class="card ${lv === 'lo' ? '' : lv}">
+      <div class="head" data-k="${k}" role="button" tabindex="0" aria-expanded="false">
+        <div class="times">${TS.hm(j.dep)}${rtd ? `<span class="rt">+${rtd}</span>` : ''} – ${TS.hm(j.arr)}${rta ? `<span class="rt">+${rta}</span>` : ''}<small>${fmtDur((j.arr - j.dep) / 6e4)} · ${j.pub.length - 1 ? (j.pub.length - 1) + ' Umstieg' + (j.pub.length > 2 ? 'e' : '') : 'direkt'}</small></div>
+        <div><div class="trains">${chips}</div>${via ? `<div class="via">Umstieg: ${via}</div>` : ''}${tag}${r.worst ? `<div class="worst">Unpünktlichster Wochentag: <b>${WDA[r.worst.wd]}</b> · ${pct(r.worst.p20)} Zugbindung fällt · Median ${r.worst.median > 0 ? '+' : ''}${Math.round(r.worst.median)} min</div>` : ''}</div>
+        <div class="verdict"><span class="stamp ${lv}">${pct(r.p20)}</span><span class="lbl ${lv}">${label}</span><small>ab 60 min: ${pct(r.p60)}</small><small>Anschluss verpasst: ${pct(r.pmiss)}</small></div>
+      </div>
+      <div class="body" id="b${k}" hidden>${legs}
+        ${r.weekdays.length ? `<div class="xfer" style="color:var(--ink);font-weight:600;padding-top:12px">Chance „Zugbindung fällt“ nach Wochentag der Abfahrt</div><div class="wk">${[1,2,3,4,5,6,0].map(wd => { const w = r.weekdays.find(x => x.wd === wd); const cls = [w ? '' : 'na', r.worst && r.worst.wd === wd ? 'w' : '', wd === j.dep.getDay() ? 't' : ''].join(' '); return `<div class="${cls}" title="${w ? esc(WDA[wd] + ': ' + pct(w.p20) + ' aus ' + w.n + ' Fahrten') : esc(WDA[wd] + ': zu wenige Fahrten')}"><div class="col">${w ? `<i style="height:${Math.max(3, Math.round(w.p20 * 100))}%"></i>` : ''}</div><span>${WDA[wd].slice(0, 2)}</span>${w ? pct(w.p20) : '–'}</div>`; }).join('')}</div><div class="legend">Je Wochentag aus etwa 4 Fahrten der letzten 30 Tage, rot der unpünktlichste, fett dein Reisetag</div>` : ''}
+        <div class="sum"><span>Chance Zugbindung fällt (ab 20 min am Ziel oder Ausfall): <b>${pct(r.p20)}</b></span><span>ab 60 min: <b>${pct(r.p60)}</b></span><span>ab 120 min: <b>${pct(r.p120)}</b></span><span>Median-Verspätung am Ziel: <b>${Math.round(r.median)} min</b></span></div>
+        <div class="src">Simuliert aus ${esc(r.data)}${r.assumed ? ' · nach verpasstem Anschluss keine Ersatzverbindung gefunden, 60 min angenommen' : ''}</div>
+      </div></article>`;
+  }).join('');
+  document.querySelectorAll('.head').forEach(h => {
+    const tog = () => { const b = document.getElementById('b' + h.dataset.k); b.hidden = !b.hidden; h.setAttribute('aria-expanded', String(!b.hidden)); };
+    h.onclick = tog; h.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tog(); } };
+  });
+}
+
+loadSettings(); showReqs(); loadMeta();
+}
+</script>
+</body>
+</html>
