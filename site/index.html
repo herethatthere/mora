@@ -568,6 +568,12 @@ function transitous(path, params, ttlMin) {
   chain = job.catch(() => {});
   return job;
 }
+class TransitousError extends Error {
+  constructor(status, detail) { super('Transitous HTTP ' + status + (detail ? ': ' + detail : '')); this.status = status; this.detail = detail || ''; }
+}
+function transitousDetail(txt) {
+  try { const j = JSON.parse(txt); return String(j.error || j.message || j.detail || txt).slice(0, 240); } catch { return String(txt || '').trim().slice(0, 240); }
+}
 async function transitous0(path, params, ttlMin) {
   const url = API + path + '?' + new URLSearchParams(params).toString();
   const hit = memo.get(url);
@@ -579,7 +585,7 @@ async function transitous0(path, params, ttlMin) {
   try { r = await fetch(url, { headers: { Accept: 'application/json' } }); }
   catch { throw new Error('Transitous nicht erreichbar. Besteht eine Internetverbindung?'); }
   if (r.status === 429) throw new Error('Transitous meldet zu viele Anfragen. Bitte später erneut suchen.');
-  if (!r.ok) throw new Error('Transitous HTTP ' + r.status);
+  if (!r.ok) { let t = ''; try { t = await r.text(); } catch {} throw new TransitousError(r.status, transitousDetail(t)); }
   const v = await r.json();
   const e = { t: Date.now(), v }; memo.set(url, e);
   try { sessionStorage.setItem('t:' + url, JSON.stringify(e)); } catch {}
@@ -609,11 +615,16 @@ function suggest(inp, box) {
 }
 suggest($('#from'), $('#sFrom')); suggest($('#to'), $('#sTo')); suggest($('#via'), $('#sVia'));
 $('#via').addEventListener('input', () => { if (!$('#via').value.trim()) delete $('#via').dataset.pick; });
-async function pickOf(inp) {
-  if (inp.dataset.pick) return JSON.parse(inp.dataset.pick);
+async function pickOf(inp, fresh = false) {
+  // fresh: gespeicherte Haltestellen-ID verwerfen und per Name neu nachschlagen (IDs ändern sich mit neuen Fahrplandaten)
+  if (inp.dataset.pick && !fresh) return JSON.parse(inp.dataset.pick);
   const v = inp.value.trim(); if (!v) return null;
-  const r = (await transitous('/v1/geocode', { text: v, type: 'STOP', numResults: '1', language: 'de' }, 1440)) || [];
-  return r[0] ? { name: r[0].name, id: r[0].id } : null;
+  const r = ((await transitous('/v1/geocode', { text: v, type: 'STOP', numResults: '5', language: 'de' }, fresh ? 0 : 1440)) || []).filter(m => m.type === 'STOP' || !m.type);
+  const hit = r.find(m => norm(m.name) === norm(v)) || r[0];
+  if (!hit) return null;
+  const pick = { name: hit.name, id: hit.id };
+  inp.value = pick.name; inp.dataset.pick = JSON.stringify(pick);
+  return pick;
 }
 
 /* ---------- Verspätungsdaten (vorbereitete Häppchen pro Zug) ---------- */
@@ -722,9 +733,9 @@ $('#form').onsubmit = async e => {
   busy = true; lock(true);
   try {
     status('Suche Bahnhöfe …');
-    const a = await pickOf($('#from')), b = await pickOf($('#to'));
+    let a = await pickOf($('#from')), b = await pickOf($('#to'));
     if (!a || !b) throw new Error('Bahnhof nicht gefunden. Bitte aus den Vorschlägen wählen.');
-    const v = $('#via').value.trim() ? await pickOf($('#via')) : null;
+    let v = $('#via').value.trim() ? await pickOf($('#via')) : null;
     if ($('#via').value.trim() && !v) throw new Error('Umstiegsbahnhof nicht gefunden. Bitte aus den Vorschlägen wählen.');
     if (v) { $('#via').value = v.name; $('#via').dataset.pick = JSON.stringify(v); }
     $('#from').value = a.name; $('#from').dataset.pick = JSON.stringify(a);
@@ -735,23 +746,39 @@ $('#form').onsubmit = async e => {
     const end = TS.ymdDate(day); end.setHours(hB, 0, 0, 0);
     // für Ersatzverbindungen nach verpasstem Anschluss: bis 3 h nach Fensterende mitsuchen
     const searchEnd = new Date(+end + 3 * 3600e3);
-    const params = { fromPlace: a.id, toPlace: b.id, time: start.toISOString(), searchWindow: String(Math.round((searchEnd - start) / 1000)),
-      detailedLegs: 'false', detailedTransfers: 'false', joinInterlinedLegs: 'true', language: 'de' };
-    if ($('#maxT').value !== '') params.maxTransfers = $('#maxT').value;
-    if (v) { params.via = v.id; params.viaMinimumStay = $('#viaX').checked ? '1' : '0'; if ($('#viaX').checked && params.maxTransfers === '0') delete params.maxTransfers; }
     const seen = new Set(), its = [];
-    let cursor = null;
-    for (let page = 0; page < 5; page++) {
-      status(`Frage Transitous ab${page ? ' (Seite ' + (page + 1) + ')' : ''} …`);
-      const res = await transitous('/v6/plan', cursor ? { ...params, pageCursor: cursor } : params, 30);
-      let fresh = 0, lastDep = 0;
-      for (const it of res.itineraries || []) {
-        const j = toJourney(it); if (!j) continue;
-        lastDep = Math.max(lastDep, +j.dep);
-        if (seen.has(j.key)) continue; seen.add(j.key); fresh++; its.push(j);
+    const runPlan = async () => {
+      const params = { fromPlace: a.id, toPlace: b.id, time: start.toISOString(), searchWindow: String(Math.round((searchEnd - start) / 1000)),
+        detailedLegs: 'false', detailedTransfers: 'false', joinInterlinedLegs: 'true', language: 'de' };
+      if ($('#maxT').value !== '') params.maxTransfers = $('#maxT').value;
+      if (v) { params.via = v.id; params.viaMinimumStay = $('#viaX').checked ? '1' : '0'; if ($('#viaX').checked && params.maxTransfers === '0') delete params.maxTransfers; }
+      let cursor = null;
+      for (let page = 0; page < 5; page++) {
+        status(`Frage Transitous ab${page ? ' (Seite ' + (page + 1) + ')' : ''} …`);
+        const res = await transitous('/v6/plan', cursor ? { ...params, pageCursor: cursor } : params, 30);
+        let fresh = 0, lastDep = 0;
+        for (const it of res.itineraries || []) {
+          const j = toJourney(it); if (!j) continue;
+          lastDep = Math.max(lastDep, +j.dep);
+          if (seen.has(j.key)) continue; seen.add(j.key); fresh++; its.push(j);
+        }
+        cursor = res.nextPageCursor;
+        if (!cursor || !fresh || lastDep >= +searchEnd) break;
       }
-      cursor = res.nextPageCursor;
-      if (!cursor || !fresh || lastDep >= +searchEnd) break;
+    };
+    try { await runPlan(); }
+    catch (err) {
+      if (!(err instanceof TransitousError)) throw err;
+      if (/timetable window/i.test(err.detail)) throw new Error('Für dieses Datum hat Transitous noch keinen Fahrplan geladen. Bitte ein näheres Datum wählen. (' + err.detail + ')');
+      if (err.status !== 400 && err.status !== 404) throw err;
+      // gespeicherte Haltestellen-IDs sind evtl. veraltet: neu nachschlagen und einmal wiederholen
+      status('Aktualisiere Bahnhöfe …');
+      a = await pickOf($('#from'), true); b = await pickOf($('#to'), true);
+      v = $('#via').value.trim() ? await pickOf($('#via'), true) : null;
+      if (!a || !b) throw new Error('Bahnhof nicht gefunden. Bitte aus den Vorschlägen wählen.');
+      seen.clear(); its.length = 0;
+      await runPlan();
+      saveSettings();
     }
     status('Lese Pünktlichkeit der letzten 30 Tage …');
     const alts = new TS.AltIndex(); its.forEach(j => alts.add(j));
