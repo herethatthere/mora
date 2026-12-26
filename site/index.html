@@ -88,6 +88,7 @@ button{cursor:pointer}
 <div id="app">
 <section class="search">
   <form id="form" autocomplete="off">
+    <div class="srow0"><div class="seg" id="modeSeg" role="group" aria-label="Modus"><button type="button" data-mode="normal" aria-pressed="true">Verbindungen</button><button type="button" data-mode="hunt" aria-pressed="false">Zugbindung knacken</button></div><span class="modehint">Von und Nach sind die Strecke, die du fahren willst. Mora sucht ICE-, IC- und EC-Tickets über diese Strecke, auch mit einem Zubringer (1 bis 30 min Fahrt, aus beliebiger Richtung) zum Startbahnhof oder einem Halt davor, oder einem knappen Anschluss dahinter. Sortiert nach Chance auf Zugbindung aufgehoben.</span></div>
     <div class="srow">
       <div class="f"><label for="from">Von</label><input id="from" placeholder="Abfahrtsbahnhof"><div class="sugg" id="sFrom" hidden></div></div>
       <button type="button" class="swap" id="swap" aria-label="Start und Ziel tauschen">⇄</button>
@@ -127,6 +128,11 @@ button{cursor:pointer}
 .empty{color:var(--mute);font-size:14px}
 .side a{color:inherit}
 @media(max-width:980px){.wrap{grid-template-columns:1fr}.side{border-left:0;border-top:1px solid var(--line)}}
+.srow0{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:12px}
+.modehint{display:none;font-size:12px;color:var(--mute);max-width:640px}
+body.hunt .modehint{display:block}
+body.hunt #via,body.hunt #viaX,body.hunt #maxT{display:none}
+body.hunt .f:has(#via),body.hunt .chk:has(#viaX),body.hunt .f:has(#maxT){display:none}
 </style>
 <div class="wrap">
 <main class="list">
@@ -729,6 +735,7 @@ function toJourney(it) {
 $('#form').onsubmit = async e => {
   e.preventDefault();
   if (busy) return;
+  if (searchMode === 'hunt') return hunt();
   const day = $('#day').value; if (!day) return status('Bitte Datum wählen.', true);
   busy = true; lock(true);
   try {
@@ -793,6 +800,7 @@ $('#form').onsubmit = async e => {
 };
 
 function compute() {
+  if (last && last.kind === 'hunt') return huntCompute();
   const ust = Math.max(0, +$('#ust').value || 0);
   last.res = last.shown.map((j, i) => {
     const r = TS.simulate(j, last.H, last.alts, ust, 3000, i + 1, 60, calcMode);
@@ -823,6 +831,7 @@ function daysStrip(st) {
 }
 function render() {
   if (!last) return;
+  if (last.kind === 'hunt') return huntRender();
   const d = TS.ymdDate(last.day);
   $('#resTitle').textContent = `${last.a.name} › ${last.b.name}` + (last.v ? ` über ${last.v.name}` : '');
   $('#resMeta').textContent = `${WDL[d.getDay()]}, ${TS.pad(d.getDate())}.${TS.pad(d.getMonth() + 1)}.${d.getFullYear()} · Abfahrt ${last.hA}:00 bis ${last.hB}:00 Uhr · ${last.res.length} Verbindungen` + (meta ? ` · Pünktlichkeit ${meta.from.split('-').reverse().join('.')} bis ${meta.to.split('-').reverse().join('.')}` + (calcMode === 'wd' ? `, nur ${WDA[d.getDay()]}e (je Zug etwa 4 Tage, daher grobe Einschätzung)` : ', alle Tage') : '');
@@ -866,6 +875,388 @@ function render() {
         ${r.weekdays.length ? `<div class="xfer" style="color:var(--ink);font-weight:600;padding-top:12px">Chance „Zugbindung fällt“ nach Wochentag der Abfahrt</div><div class="wk">${[1,2,3,4,5,6,0].map(wd => { const w = r.weekdays.find(x => x.wd === wd); const cls = [w ? '' : 'na', r.worst && r.worst.wd === wd ? 'w' : '', wd === j.dep.getDay() ? 't' : ''].join(' '); return `<div class="${cls}" title="${w ? esc(WDA[wd] + ': ' + pct(w.p20) + ' aus ' + w.n + ' Fahrten') : esc(WDA[wd] + ': zu wenige Fahrten')}"><div class="col">${w ? `<i style="height:${Math.max(3, Math.round(w.p20 * 100))}%"></i>` : ''}</div><span>${WDA[wd].slice(0, 2)}</span>${w ? pct(w.p20) : '–'}</div>`; }).join('')}</div><div class="legend">Je Wochentag aus etwa 4 Fahrten der letzten 30 Tage, rot der unpünktlichste, fett dein Reisetag</div>` : ''}
         <div class="sum"><span>Chance Zugbindung fällt (ab 20 min am Ziel oder Ausfall): <b>${pct(r.p20)}</b></span><span>ab 60 min: <b>${pct(r.p60)}</b></span><span>ab 120 min: <b>${pct(r.p120)}</b></span><span>Median-Verspätung am Ziel: <b>${Math.round(r.median)} min</b></span></div>
         <div class="src">Simuliert aus ${esc(r.data)}${r.assumed ? ' · nach verpasstem Anschluss keine Ersatzverbindung gefunden, 60 min angenommen' : ''}</div>
+      </div></article>`;
+  }).join('');
+  document.querySelectorAll('.head').forEach(h => {
+    const tog = () => { const b = document.getElementById('b' + h.dataset.k); b.hidden = !b.hidden; h.setAttribute('aria-expanded', String(!b.hidden)); };
+    h.onclick = tog; h.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tog(); } };
+  });
+}
+
+/* ---------- Modus „Zugbindung knacken“ ----------
+   Sucht Fernverkehrs-Tickets, die über die Strecke Von › Nach laufen, aber davor
+   mit einem kurzen Zubringer beginnen oder dahinter mit einem knappen Anschluss enden.
+   Sortiert nach der Chance, dass die Zugbindung aufgehoben wird. */
+let searchMode = 'normal';
+const FERN = new Set(['ICE', 'IC', 'EC', 'ECE']);
+const FERN_MODES = 'HIGHSPEED_RAIL,LONG_DISTANCE';
+const HUNT = { minGap: 2, maxGap: 20, maxFeed: 30, maxBack: 2, maxFwd: 2, backMin: 90 };
+const catOf = name => { const m = /^([A-Za-zÄÖÜäöü]+)/.exec(String(name || '').trim()); return m ? m[1].toUpperCase() : ''; };
+function numOf(tsn, name) {
+  const t = /(\d{2,6})\s*\)?\s*$/.exec(String(tsn || '')) || /\((\d{2,6})\)\s*$/.exec(String(name || '')) || /^[A-Za-zÄÖÜäöü]+\s*(\d+)/.exec(String(name || '').trim());
+  return t ? t[1].replace(/^0+/, '') : '';
+}
+const isFernName = n => FERN.has(catOf(n));
+const evName = e => String(e.displayName || e.tripShortName || e.routeShortName || '').trim();
+const placeT = (p, k) => { if (!p) return null; const K = k[0].toUpperCase() + k.slice(1); const v = p['scheduled' + K] || p[k]; const d = v ? new Date(v) : null; return d && !isNaN(d) ? d : null; };
+const stopOf = p => ({ name: p.name, key: norm(p.name), id: p.stopId || '', arr: placeT(p, 'arrival'), dep: placeT(p, 'departure') });
+const sameSt = (x, y) => !!x && !!y && ((x.id && x.id === y.id) || x.key === y.key);
+
+function setMode(m, save) {
+  searchMode = m;
+  document.querySelectorAll('#modeSeg [data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
+  document.body.classList.toggle('hunt', m === 'hunt');
+  $('#go').textContent = m === 'hunt' ? 'Tickets suchen' : 'Verbindungen suchen';
+  if (m === 'hunt' && $('#sort').value === 'dep') $('#sort').value = 'zb';
+  if (save) { try { localStorage.setItem('ts:mode', m); } catch {} }
+}
+document.querySelectorAll('#modeSeg [data-mode]').forEach(b => b.onclick = () => { if (!busy) setMode(b.dataset.mode, true); });
+try { const m = localStorage.getItem('ts:mode'); if (m === 'hunt') setMode('hunt', false); } catch {}
+
+function huntLeg(name, tsn, headsign, tripId, from, to, between) {
+  return { walk: false, name, cat: catOf(name), nummer: numOf(tsn, name), depName: from.name, arrName: to.name, depKey: from.key, arrKey: to.key,
+    depId: '', arrId: '', dep: from.dep, arr: to.arr, rtDep: null, rtArr: null, cancelled: false, headsign: headsign || '', agency: '',
+    stops: (between || []).filter(s => s.dep).map(s => [s.key, s.dep]), unknownStation: false, tripId };
+}
+
+async function tripStops(tripId) {
+  const r = await transitous('/v6/trip', { tripId, joinInterlinedLegs: 'true', language: 'de' }, 1440);
+  const out = [];
+  for (const l of (r && r.legs) || []) {
+    for (const p of [l.from, ...(l.intermediateStops || []), l.to]) {
+      if (!p || !p.name) continue;
+      const s = stopOf(p), prev = out[out.length - 1];
+      if (prev && sameSt(prev, s)) { prev.dep = s.dep || prev.dep; continue; }
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+async function stopEvents(stopId, from, to, arriveBy) {
+  const base = { stopId, time: (arriveBy ? to : from).toISOString(), arriveBy: String(arriveBy), direction: arriveBy ? 'EARLIER' : 'LATER',
+    window: String(Math.max(900, Math.round((to - from) / 1000))), n: '40', fetchStops: 'true', language: 'de' };
+  let r = await transitous('/v6/stoptimes', { ...base, mode: FERN_MODES }, 360);
+  let st = ((r && r.stopTimes) || []).filter(e => isFernName(evName(e)));
+  if (!st.length) { r = await transitous('/v6/stoptimes', base, 360); st = ((r && r.stopTimes) || []).filter(e => isFernName(evName(e))); }
+  const k = arriveBy ? 'arrival' : 'departure';
+  return st.map(e => ({ e, t: placeT(e.place, k) })).filter(x => x.t && x.t >= from && x.t <= to);
+}
+
+async function huntCores(a, b, start, searchEnd) {
+  const out = [], seen = new Set();
+  for (const useModes of [true, false]) {
+    let cursor = null;
+    const params = { fromPlace: a.id, toPlace: b.id, time: start.toISOString(), searchWindow: String(Math.round((searchEnd - start) / 1000)),
+      maxTransfers: '0', detailedLegs: 'false', detailedTransfers: 'false', joinInterlinedLegs: 'true', language: 'de' };
+    if (useModes) params.transitModes = FERN_MODES;
+    for (let page = 0; page < 5; page++) {
+      status(`Suche Fernzüge ${a.name} › ${b.name}${page ? ' (Seite ' + (page + 1) + ')' : ''} …`);
+      const res = await transitous('/v6/plan', cursor ? { ...params, pageCursor: cursor } : params, 30);
+      let fresh = 0, lastDep = 0;
+      for (const it of res.itineraries || []) {
+        const pub = (it.legs || []).filter(l => l.mode !== 'WALK' && (l.tripId || l.displayName));
+        if (pub.length !== 1) continue;
+        const l = pub[0], name = String(l.displayName || l.tripShortName || l.routeShortName || '').trim();
+        const dep = new Date(l.scheduledStartTime || l.startTime);
+        lastDep = Math.max(lastDep, +dep);
+        if (!isFernName(name) || !l.tripId || seen.has(l.tripId + '@' + +dep)) continue;
+        seen.add(l.tripId + '@' + +dep); fresh++;
+        out.push({ tripId: l.tripId, name, tsn: l.tripShortName || '', headsign: l.headsign || '', from: stopOf({ ...l.from, scheduledDeparture: l.scheduledStartTime || l.startTime }),
+          to: stopOf({ ...l.to, scheduledArrival: l.scheduledEndTime || l.endTime }) });
+      }
+      cursor = res.nextPageCursor;
+      if (!cursor || !fresh || lastDep >= +searchEnd) break;
+    }
+    if (out.length) break;
+  }
+  return out.sort((x, y) => x.from.dep - y.from.dep);
+}
+
+async function hunt() {
+  const day = $('#day').value; if (!day) return status('Bitte Datum wählen.', true);
+  busy = true; lock(true);
+  try {
+    status('Suche Bahnhöfe …');
+    let a = await pickOf($('#from')), b = await pickOf($('#to'));
+    if (!a || !b) throw new Error('Bahnhof nicht gefunden. Bitte aus den Vorschlägen wählen.');
+    saveSettings();
+    const hA = +$('#rA').value, hB = +$('#rB').value;
+    const start = TS.ymdDate(day); start.setHours(hA, 0, 0, 0);
+    const end = TS.ymdDate(day); end.setHours(hB, 0, 0, 0);
+    const searchEnd = new Date(+end + 2 * 3600e3);   // Folgezüge als Ersatz nach verpasstem Anschluss
+    let cores;
+    try { cores = await huntCores(a, b, start, searchEnd); }
+    catch (err) {
+      if (!(err instanceof TransitousError)) throw err;
+      if (/timetable window/i.test(err.detail)) throw new Error('Für dieses Datum hat Transitous noch keinen Fahrplan geladen. Bitte ein näheres Datum wählen. (' + err.detail + ')');
+      if (err.status !== 400 && err.status !== 404) throw err;
+      status('Aktualisiere Bahnhöfe …');
+      a = await pickOf($('#from'), true); b = await pickOf($('#to'), true);
+      if (!a || !b) throw new Error('Bahnhof nicht gefunden. Bitte aus den Vorschlägen wählen.');
+      cores = await huntCores(a, b, start, searchEnd);
+      saveSettings();
+    }
+    if (!cores.length) throw new Error(`Keine direkten ICE, IC oder EC von ${a.name} nach ${b.name} gefunden.`);
+
+    // Zuglauf je Kernzug: Halte vor A und nach B
+    for (let i = 0; i < cores.length; i++) {
+      const c = cores[i];
+      status(`Lade Zuglauf ${i + 1} von ${cores.length} (${c.name}) …`);
+      let st = [];
+      try { st = await tripStops(c.tripId); } catch {}
+      let iA = st.findIndex(s => sameSt(s, c.from) && s.dep && Math.abs(s.dep - c.from.dep) < 6e4 * 2);
+      let iB = iA >= 0 ? st.findIndex((s, k) => k > iA && sameSt(s, c.to)) : -1;
+      if (iA < 0 || iB < 0) { st = [c.from, c.to]; iA = 0; iB = 1; }
+      c.stops = st; c.iA = iA; c.iB = iB;
+    }
+
+    // Stationen für Zubringer (Ankünfte) und Anschlüsse (Abfahrten)
+    const boardQ = new Map(), alightQ = new Map();
+    const addQ = (m, s, t) => { const q = m.get(s.key) || { st: s, min: t, max: t }; q.min = new Date(Math.min(q.min, t)); q.max = new Date(Math.max(q.max, t)); m.set(s.key, q); };
+    for (const c of cores) {
+      if (c.from.dep >= end || c.from.dep < start) continue;
+      for (let k = 0; k <= HUNT.maxBack; k++) { const s = c.stops[c.iA - k]; if (!s || !s.dep || (c.from.dep - s.dep) > HUNT.backMin * 6e4) break; addQ(boardQ, s, s.dep); }
+      for (let k = 0; k <= HUNT.maxFwd; k++) { const s = c.stops[c.iB + k]; if (!s || !s.arr || (s.arr - c.to.arr) > HUNT.backMin * 6e4) break; addQ(alightQ, s, s.arr); }
+    }
+    const arrAt = new Map(), depAt = new Map();
+    let qi = 0; const qn = boardQ.size + alightQ.size;
+    for (const [key, q] of boardQ) {
+      status(`Suche Zubringer (${++qi} von ${qn}): ${q.st.name} …`);
+      try { arrAt.set(key, await stopEvents(q.st.id, new Date(+q.min - (HUNT.maxGap + 1) * 6e4), new Date(+q.max - HUNT.minGap * 6e4), true)); } catch (e) { arrAt.set(key, []); }
+    }
+    for (const [key, q] of alightQ) {
+      status(`Suche Anschlüsse (${++qi} von ${qn}): ${q.st.name} …`);
+      try { depAt.set(key, await stopEvents(q.st.id, new Date(+q.min + HUNT.minGap * 6e4), new Date(+q.max + 120 * 6e4), false)); } catch (e) { depAt.set(key, []); }
+    }
+
+    // Varianten bauen
+    status('Kombiniere Tickets …');
+    const vars = [], keys = new Set();
+    const onCore = (c, s, fromIdx, toIdx) => c.stops.slice(fromIdx, toIdx + 1).some(x => sameSt(x, s));
+    const feedersFor = (c, iS) => {
+      const S = c.stops[iS], out = [];
+      for (const { e, t } of arrAt.get(S.key) || []) {
+        if (e.tripId === c.tripId) continue;
+        const gap = (S.dep - t) / 6e4; if (gap < HUNT.minGap || gap > HUNT.maxGap) continue;
+        const prevs = (e.previousStops || []).map(stopOf).filter(s => s.dep);
+        const O = prevs[prevs.length - 1]; if (!O || sameSt(O, S)) continue;
+        const ride = (t - O.dep) / 6e4; if (ride < 1 || ride > HUNT.maxFeed) continue;
+        const Sarr = { ...stopOf(e.place), arr: t };
+        // Zubringer aus beliebiger Richtung; hält der Kernzug selbst in O, ist die Verbindung nur mit Zwischenhalt buchbar
+        out.push({ leg: huntLeg(evName(e), e.tripShortName, e.headsign || (e.tripTo && e.tripTo.name), e.tripId, O, Sarr, []), gap, O, S, N: c.stops[iS + 1], coreTrip: c.tripId, viaOnly: onCore(c, O, 0, iS) });
+      }
+      return out.sort((x, y) => x.gap - y.gap).slice(0, 3);
+    };
+    const tailsFor = (c, iE) => {
+      const E = c.stops[iE], out = [];
+      for (const { e, t } of depAt.get(E.key) || []) {
+        if (e.tripId === c.tripId) continue;
+        const gap = (t - E.arr) / 6e4; if (gap < HUNT.minGap || gap > HUNT.maxGap) continue;
+        const D = (e.nextStops || []).map(stopOf).filter(s => s.arr)[0]; if (!D || sameSt(D, E)) continue;
+        const ride = (D.arr - t) / 6e4; if (ride < 1 || ride > HUNT.maxFeed) continue;
+        if (onCore(c, D, iE, c.stops.length - 1)) continue;   // Kernzug fährt selbst dorthin
+        const Edep = { ...stopOf(e.place), dep: t };
+        out.push({ leg: huntLeg(evName(e), e.tripShortName, e.headsign || (e.tripTo && e.tripTo.name), e.tripId, Edep, D, []), gap, D, P: c.stops[iE - 1], E, tailTrip: e.tripId });
+      }
+      return out.sort((x, y) => x.gap - y.gap).slice(0, 3);
+    };
+    // Ersatz nach verpasstem Zubringer: nächster Kernzug ab S bis E; nach verpasstem Anschluss: nächster Zug E › D
+    const nextCoreArr = (S, E, ready) => {
+      let best = null;
+      for (const c of cores) {
+        const iS = c.stops.findIndex(x => sameSt(x, S)), iE = c.stops.findIndex((x, k) => k > iS && sameSt(x, E));
+        if (iS < 0 || iE < 0 || !c.stops[iS].dep || !c.stops[iE].arr || c.stops[iS].dep < ready) continue;
+        if (best == null || c.stops[iE].arr < best) best = +c.stops[iE].arr;
+      }
+      return best;
+    };
+    const nextTailArr = (E, D, ready) => {
+      let best = null;
+      for (const { e, t } of depAt.get(E.key) || []) {
+        if (t < ready) continue;
+        const nx = (e.nextStops || []).map(stopOf).find(s => sameSt(s, D) && s.arr); if (!nx) continue;
+        if (best == null || nx.arr < best) best = +nx.arr;
+      }
+      return best;
+    };
+    for (const c of cores) {
+      if (c.from.dep >= end || c.from.dep < start) continue;
+      const mkCore = (iS, iE) => huntLeg(c.name, c.tsn, c.headsign, c.tripId, c.stops[iS], c.stops[iE], c.stops.slice(iS + 1, iE));
+      const ends = []; for (let k = 0; k <= HUNT.maxFwd; k++) { const s = c.stops[c.iB + k]; if (!s || !s.arr || (s.arr - c.to.arr) > HUNT.backMin * 6e4) break; ends.push(c.iB + k); }
+      const starts = []; for (let k = 0; k <= HUNT.maxBack; k++) { const s = c.stops[c.iA - k]; if (!s || !s.dep || (c.from.dep - s.dep) > HUNT.backMin * 6e4) break; starts.push(c.iA - k); }
+      const feeds = starts.flatMap(iS => feedersFor(c, iS).map(f => ({ ...f, iS })));
+      const tails = ends.flatMap(iE => tailsFor(c, iE).map(t => ({ ...t, iE })));
+      const add = (f, iS, iE, t) => {
+        const legs = [f && f.leg, mkCore(iS, iE), t && t.leg].filter(Boolean);
+        const key = legs.map(l => l.tripId + '@' + l.depKey + '>' + l.arrKey).join('|');
+        if (keys.has(key)) return; keys.add(key);
+        const coreLeg = legs[f ? 1 : 0];
+        vars.push({ legs, pub: legs, feed: f || null, tail: t || null, core: c, coreLeg, iS, iE,
+          dep: legs[0].dep, arr: legs[legs.length - 1].arr, key,
+          ride: { from: f ? f.leg.depName : c.stops[iS].name, dep: f ? f.leg.dep : c.stops[iS].dep, toB: c.to.arr },
+          ticket: { from: legs[0].depName, to: legs[legs.length - 1].arrName },
+          replFeed: f ? (ready => nextCoreArr(c.stops[iS], c.stops[iE], ready)) : null,
+          replTail: t ? (ready => nextTailArr(c.stops[t.iE], t.D, ready)) : null });
+      };
+      for (const iE of ends) add(null, c.iA, iE, null);                     // nur der Kernzug, ggf. weiter bis zu einem späteren Halt
+      for (const f of feeds) add(f, f.iS, c.iB, null);                       // Zubringer davor
+      for (const t of tails) add(null, c.iA, t.iE, t);                       // Anschluss dahinter
+      for (const f of feeds) for (const t of tails) add(f, f.iS, t.iE, t);   // beides
+    }
+    if (!vars.length) throw new Error('Keine passenden Tickets gefunden.');
+    status('Lese Pünktlichkeit der letzten 30 Tage …');
+    const H = await loadHistory(vars);
+    last = { kind: 'hunt', vars, H, res: [], a, b, v: null, day, hA, hB, histEmpty: H.empty, cores };
+    compute();
+    await huntValidate();
+    render();
+    status(`${cores.filter(c => c.from.dep >= start && c.from.dep < end).length} Fernzüge, ${vars.length} Ticket-Varianten geprüft.` + (H.empty ? ' Ohne Verspätungsdaten nur grobe Schätzung.' : ''), H.empty);
+  } catch (err) { status(err.message || String(err), true); }
+  busy = false; lock(false);
+}
+
+/* Umstiege prüfen: Transitous rechnet mit den Mindestumstiegszeiten aus den DELFI-Fahrplandaten (transfers.txt).
+   Abfahrt genau mit dem ersten Zug; kommt Transitous damit spätestens zur geplanten Zeit an, ist der Umstieg zulässig. */
+const huntChecks = new Map();
+async function huntCheck(kind, x, core) {
+  const key = kind === 'feed' ? ['f', x.leg.tripId, x.coreTrip, x.S.key].join('|') : ['t', core.tripId, x.tailTrip, x.E.key].join('|');
+  if (huntChecks.has(key)) return huntChecks.get(key);
+  const from = kind === 'feed' ? x.O : x.P, to = kind === 'feed' ? x.N : x.D, t0 = kind === 'feed' ? x.O.dep : x.P.dep, need = kind === 'feed' ? x.N && x.N.arr : x.D.arr;
+  let ok = null;
+  if (from && to && from.id && to.id && t0 && need) {
+    try {
+      const res = await transitous('/v6/plan', { fromPlace: from.id, toPlace: to.id, time: t0.toISOString(), searchWindow: '60', maxTransfers: '1', transitModes: FERN_MODES,
+        detailedLegs: 'false', detailedTransfers: 'false', joinInterlinedLegs: 'true', language: 'de' }, 360);
+      const arrs = (res.itineraries || []).map(it => { const ls = (it.legs || []).filter(l => l.mode !== 'WALK'); const l = ls[ls.length - 1]; return l ? new Date(l.scheduledEndTime || l.endTime) : null; }).filter(Boolean);
+      ok = arrs.length ? arrs.some(a => a <= +need + 6e4) : false;
+    } catch { ok = null; }
+  }
+  huntChecks.set(key, ok);
+  return ok;
+}
+async function huntValidate() {
+  const order = last.res.slice().sort((x, y) => y.p20 - x.p20);
+  let checks = 0, good = 0;
+  for (const r of order) {
+    const v = r.j;
+    if (!v.feed && !v.tail) { r.chk = 'ok'; continue; }
+    if (good >= 15 || checks >= 30) { r.chk = 'offen'; continue; }
+    status(`Prüfe Umstiegszeiten (${checks + 1}) …`);
+    const parts = [];
+    if (v.feed) { checks++; parts.push(await huntCheck('feed', v.feed, v.core)); }
+    if (v.tail) { checks++; parts.push(await huntCheck('tail', v.tail, v.core)); }
+    r.chk = parts.includes(false) ? 'knapp' : parts.includes(null) ? 'offen' : 'ok';
+    if (r.chk === 'ok') good++;
+  }
+}
+
+function huntRng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function huntSim(v, H, transferMin, n, seed, mode) {
+  const R = huntRng(seed), pick = a => a[Math.floor(R() * a.length)];
+  const d0 = TS.ymdDate(TS.ymd(v.legs[0].dep));
+  const dt = l => {
+    if (mode === 'wd') return 'wd:' + l.dep.getDay();
+    if (String(mode).startsWith('fix:')) { const off = Math.round((TS.ymdDate(TS.ymd(l.dep)) - d0) / 864e5); return 'wd:' + ((+mode.slice(4) + off) % 7); }
+    return '*';
+  };
+  const S = v.legs.map(l => TS.legSamples(H, l, dt(l)));
+  const sams = S.map(x => x[0]), infos = S.map(x => x[1]);
+  const fi = v.feed ? 0 : -1, ci = v.feed ? 1 : 0, ti = v.tail ? ci + 1 : -1;
+  const core = v.legs[ci], planned = +v.legs[v.legs.length - 1].arr, need = transferMin * 6e4;
+  let n20 = 0, n60 = 0, nmiss = 0, assumed = false; const ds = [];
+  for (let it = 0; it < n; it++) {
+    let fin = null, cx = false;
+    const sc = pick(sams[ci]);
+    if (fi >= 0) {
+      const sf = pick(sams[fi]);
+      const ready = sf.cx ? +v.legs[fi].arr + 60 * 6e4 : +v.legs[fi].arr + sf.arr * 6e4 + need;
+      if (sf.cx) cx = true;
+      if (sf.cx || sc.cx || ready > +core.dep + sc.dep * 6e4) {
+        if (!sf.cx && !sc.cx) nmiss++;
+        if (sc.cx) cx = true;
+        const r = v.replFeed(new Date(Math.max(ready, +core.dep + 6e4)));
+        fin = r != null ? r + (v.tail ? +v.tail.leg.arr - +core.arr : 0) : (assumed = true, planned + 60 * 6e4);
+      }
+    } else if (sc.cx) { cx = true; fin = planned + 60 * 6e4; }
+    if (fin == null) {
+      const arrC = +core.arr + sc.arr * 6e4;
+      if (ti >= 0) {
+        const st = pick(sams[ti]);
+        if (st.cx || arrC + need > +v.legs[ti].dep + st.dep * 6e4) {
+          if (st.cx) cx = true; else nmiss++;
+          const r = v.replTail(new Date(arrC + need));
+          fin = r != null ? r : (assumed = true, planned + 60 * 6e4);
+        } else fin = +v.legs[ti].arr + st.arr * 6e4;
+      } else fin = arrC;
+    }
+    const d = (fin - planned) / 6e4;
+    ds.push(d);
+    if (d >= 20 || cx) n20++;
+    if (d >= 60) n60++;
+  }
+  ds.sort((x, y) => x - y);
+  return { j: v, p20: n20 / n, p60: n60 / n, pmiss: nmiss / n, median: ds[ds.length >> 1], legInfo: infos, data: infos.join(' / '), assumed };
+}
+function huntCompute() {
+  const ust = Math.max(0, +$('#ust').value || 0);
+  last.res = last.vars.map((v, i) => {
+    const r = huntSim(v, last.H, ust, 2000, i + 1, calcMode);
+    r.trains = v.legs.map(l => { const h = TS.legHistory(last.H, l, calcMode); return { ...h, stats: h.pauschal ? null : TS.trainStats(h.samples) }; });
+    r.weekdays = [];
+    if (!last.histEmpty) for (let wd = 0; wd < 7; wd++) {
+      const w = huntSim(v, last.H, ust, 800, 100 + i * 7 + wd, 'fix:' + wd);
+      if (w.legInfo.some(x => /^pauschal/.test(x))) continue;
+      r.weekdays.push({ wd, p20: w.p20, median: w.median });
+    }
+    r.worst = r.weekdays.length >= 2 ? r.weekdays.slice().sort((x, y) => y.p20 - x.p20 || y.median - x.median)[0] : null;
+    return r;
+  });
+}
+function huntRender() {
+  const d = TS.ymdDate(last.day);
+  $('#resTitle').textContent = `Zugbindung knacken: ${last.a.name} › ${last.b.name}`;
+  $('#resMeta').textContent = `${WDA[d.getDay()]}, ${TS.pad(d.getDate())}.${TS.pad(d.getMonth() + 1)}.${d.getFullYear()} · Abfahrt ${last.hA}:00 bis ${last.hB}:00 Uhr · nur ICE, IC, EC · ${last.res.length} Ticket-Varianten`
+    + (calcMode === 'wd' ? ` · nur ${WDA[d.getDay()]}e` : '');
+  const dropped = last.res.filter(r => r.chk === 'knapp').length;
+  const rs = last.res.filter(r => r.chk !== 'knapp'), so = $('#sort').value;
+  const extra = r => (r.j.feed ? 1 : 0) + (r.j.tail ? 1 : 0);
+  if (so === 'dep') rs.sort((x, y) => x.j.coreLeg.dep - y.j.coreLeg.dep || y.p20 - x.p20);
+  else if (so === 'p60') rs.sort((x, y) => y.p60 - x.p60 || y.p20 - x.p20);
+  else if (so === 'punkt') rs.sort((x, y) => x.p20 - y.p20);
+  else rs.sort((x, y) => y.p20 - x.p20 || extra(x) - extra(y) || x.j.coreLeg.dep - y.j.coreLeg.dep);
+  const intro = `<p class="hint" style="margin:0 0 12px">Zubringer fährst du selbst, nur dann zählt ein verpasster Anschluss. Anschlüsse hinter ${esc(last.b.name)} sind nur fürs Ticket: Steigt der Anschluss aus, weil dein Zug zu spät ist, fällt die Zugbindung. Aussteigen kannst du trotzdem in ${esc(last.b.name)}. Umstiege prüft Mora mit den Mindestumstiegszeiten aus den Fahrplandaten (DELFI) über Transitous${dropped ? `; ${dropped} Varianten mit zu knappem Umstieg ausgeblendet` : ''}. Prüf vor dem Kauf, ob die Bahn genau diese Verbindung anbietet.</p>`;
+  $('#cards').innerHTML = intro + rs.slice(0, 60).map((r, k) => {
+    const v = r.j, lv = level(r.p20);
+    const label = lv === 'hi' ? 'Zugbindung fällt wahrscheinlich' : lv === 'mid' ? 'Zugbindung fällt möglicherweise' : 'Zugbindung bleibt eher';
+    const kind = v.feed && v.tail ? 'Zubringer + Anschluss' : v.feed ? 'mit Zubringer' : v.tail ? 'mit Anschluss' : (v.coreLeg.arrKey === norm(last.b.name) ? 'direkt' : 'weiter im selben Zug');
+    const chips = v.legs.map((l, i) => {
+      const st = r.trains[i].stats, isTail = v.tail && i === v.legs.length - 1;
+      const qtxt = st ? `${pct(st.ontime)} pünktlich` : 'keine Daten';
+      return `<span class="chip${st && (st.p20 >= .25 || st.ontime < .6) ? ' bad' : ''}"><b>${esc(l.name)}</b><span class="q">${isTail ? 'nur Ticket' : esc(qtxt)}</span></span>`;
+    }).join('');
+    const lines = [];
+    const chk = v.feed || v.tail ? (r.chk === 'ok' ? ' · Umstieg geprüft' : ' · Umstieg ungeprüft') : '';
+    if (v.feed) lines.push(`Zubringer: ${esc(v.feed.leg.depName)} ${TS.hm(v.feed.leg.dep)} › ${esc(v.feed.leg.arrName)} ${TS.hm(v.feed.leg.arr)}, Umstieg <b>${Math.round(v.feed.gap)} min</b>${v.feed.viaOnly ? ' · Zug hält auch in ' + esc(v.feed.O.name) + ', nur mit Zwischenhalt buchbar' : ''}`);
+    lines.push(`Deine Fahrt: ${esc(v.coreLeg.name)} ${esc(last.a.name)} ${TS.hm(v.core.from.dep)} › ${esc(last.b.name)} ${TS.hm(v.core.to.arr)}`);
+    if (v.coreLeg.arrKey !== v.core.to.key) lines.push(`Ticket im selben Zug weiter bis ${esc(v.coreLeg.arrName)} ${TS.hm(v.coreLeg.arr)}`);
+    if (v.tail) lines.push(`Anschluss fürs Ticket: ${esc(v.tail.leg.name)} ${esc(v.tail.leg.depName)} ${TS.hm(v.tail.leg.dep)} › ${esc(v.tail.leg.arrName)} ${TS.hm(v.tail.leg.arr)}, Umstieg <b>${Math.round(v.tail.gap)} min</b>`);
+    if (chk) lines[lines.length - 1] += chk;
+    const legs = v.legs.map((l, i) => {
+      const st = r.trains[i].stats;
+      const stats = st ? `<div class="stats"><span>pünktlich (unter 6 min): <b>${pct(st.ontime)}</b></span><span>Ø Verspätung: <b>${Math.round(st.avg)} min</b></span><span>ab 20 min: <b>${pct(st.p20)}</b></span><span>Ausfälle: <b>${pct(st.pcx)}</b></span><span>${calcMode === 'wd' ? 'gleiche Wochentage' : 'Tage'}: <b>${st.n}</b></span></div>${daysStrip(st)}`
+        : `<div class="stats">Keine Vergangenheitsdaten: ${esc(r.trains[i].info)}</div>`;
+      return `<div class="leg"><div class="tm">${TS.hm(l.dep)} – ${TS.hm(l.arr)}<small>${esc(l.name)}${l.headsign ? ' nach ' + esc(l.headsign) : ''}</small></div><div><div>${esc(l.depName)} › ${esc(l.arrName)}</div>${stats}</div></div>`;
+    }).join('');
+    return `<article class="card ${lv === 'lo' ? '' : lv}">
+      <div class="head" data-k="${k}" role="button" tabindex="0" aria-expanded="false">
+        <div class="times">${TS.hm(v.ride.dep)} – ${TS.hm(v.ride.toB)}<small>${esc(kind)}</small></div>
+        <div><div class="via" style="margin:0 0 6px;color:var(--ink)"><b>Ticket: ${esc(v.ticket.from)} › ${esc(v.ticket.to)}</b></div><div class="trains">${chips}</div><div class="via">${lines.join('<br>')}</div>${r.worst ? `<div class="worst">Unpünktlichster Wochentag: <b>${WDA[r.worst.wd]}</b> · ${pct(r.worst.p20)} Zugbindung fällt</div>` : ''}</div>
+        <div class="verdict"><span class="stamp ${lv}">${pct(r.p20)}</span><span class="lbl ${lv}">${label}</span><small>ab 60 min: ${pct(r.p60)}</small>${v.feed || v.tail ? `<small>Anschluss verpasst: ${pct(r.pmiss)}</small>` : ''}</div>
+      </div>
+      <div class="body" id="b${k}" hidden>${legs}
+        <div class="sum"><span>Chance Zugbindung fällt: <b>${pct(r.p20)}</b></span><span>ab 60 min: <b>${pct(r.p60)}</b></span><span>Median-Verspätung am Ticketziel: <b>${Math.round(r.median)} min</b></span></div>
+        <div class="src">Simuliert aus ${esc(r.data)}${r.assumed ? ' · keine Ersatzverbindung gefunden, 60 min angenommen' : ''}</div>
       </div></article>`;
   }).join('');
   document.querySelectorAll('.head').forEach(h => {
