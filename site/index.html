@@ -1099,19 +1099,19 @@ async function hunt() {
           replFeed: f ? (ready => nextCoreArr(c.stops[iS], c.stops[iE], ready)) : null,
           replTail: t ? (ready => nextTailArr(c.stops[t.iE], t.D, ready)) : null });
       };
-      for (const iE of ends) add(null, c.iA, iE, null);                     // nur der Kernzug, ggf. weiter bis zu einem späteren Halt
+      add(null, c.iA, c.iB, null);                                           // nur der Kernzug
       for (const f of feeds) add(f, f.iS, c.iB, null);                       // Zubringer davor
       for (const t of tails) add(null, c.iA, t.iE, t);                       // Anschluss dahinter
       for (const f of feeds) for (const t of tails) add(f, f.iS, t.iE, t);   // beides
     }
     if (!vars.length) throw new Error('Keine passenden Tickets gefunden.');
-    status('Lese Pünktlichkeit der letzten 30 Tage …');
-    const H = await loadHistory(vars);
-    last = { kind: 'hunt', vars, H, res: [], a, b, v: null, day, hA, hB, histEmpty: H.empty, cores };
+    // bewusst ohne Verspätungsdaten: schneller, sortiert nach Bruchstellen und knappstem Umstieg
+    last = { kind: 'hunt', vars, res: [], a, b, v: null, day, hA, hB, cores };
     compute();
     await huntValidate();
     render();
-    status(`${cores.filter(c => c.from.dep >= start && c.from.dep < end).length} Fernzüge, ${vars.length} Ticket-Varianten geprüft.` + (H.empty ? ' Ohne Verspätungsdaten nur grobe Schätzung.' : ''), H.empty);
+    const shown = last.res.filter(r => r.chk !== 'knapp').length;
+    status(`${cores.filter(c => c.from.dep >= start && c.from.dep < end).length} Fernzüge, ${shown} Ticket-Varianten gefunden.`);
   } catch (err) { status(err.message || String(err), true); }
   busy = false; lock(false);
 }
@@ -1136,7 +1136,7 @@ async function huntCheck(kind, x, core) {
   return ok;
 }
 async function huntValidate() {
-  const order = last.res.slice().sort((x, y) => y.p20 - x.p20);
+  const order = last.res.slice().sort(huntScore);
   let checks = 0, good = 0;
   for (const r of order) {
     const v = r.j;
@@ -1151,118 +1151,43 @@ async function huntValidate() {
   }
 }
 
-function huntRng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-function huntSim(v, H, transferMin, n, seed, mode) {
-  const R = huntRng(seed), pick = a => a[Math.floor(R() * a.length)];
-  const d0 = TS.ymdDate(TS.ymd(v.legs[0].dep));
-  const dt = l => {
-    if (mode === 'wd') return 'wd:' + l.dep.getDay();
-    if (String(mode).startsWith('fix:')) { const off = Math.round((TS.ymdDate(TS.ymd(l.dep)) - d0) / 864e5); return 'wd:' + ((+mode.slice(4) + off) % 7); }
-    return '*';
-  };
-  const S = v.legs.map(l => TS.legSamples(H, l, dt(l)));
-  const sams = S.map(x => x[0]), infos = S.map(x => x[1]);
-  const fi = v.feed ? 0 : -1, ci = v.feed ? 1 : 0, ti = v.tail ? ci + 1 : -1;
-  const core = v.legs[ci], planned = +v.legs[v.legs.length - 1].arr, need = transferMin * 6e4;
-  let n20 = 0, n60 = 0, nmiss = 0, assumed = false; const ds = [];
-  for (let it = 0; it < n; it++) {
-    let fin = null, cx = false;
-    const sc = pick(sams[ci]);
-    if (fi >= 0) {
-      const sf = pick(sams[fi]);
-      const ready = sf.cx ? +v.legs[fi].arr + 60 * 6e4 : +v.legs[fi].arr + sf.arr * 6e4 + need;
-      if (sf.cx) cx = true;
-      if (sf.cx || sc.cx || ready > +core.dep + sc.dep * 6e4) {
-        if (!sf.cx && !sc.cx) nmiss++;
-        if (sc.cx) cx = true;
-        const r = v.replFeed(new Date(Math.max(ready, +core.dep + 6e4)));
-        fin = r != null ? r + (v.tail ? +v.tail.leg.arr - +core.arr : 0) : (assumed = true, planned + 60 * 6e4);
-      }
-    } else if (sc.cx) { cx = true; fin = planned + 60 * 6e4; }
-    if (fin == null) {
-      const arrC = +core.arr + sc.arr * 6e4;
-      if (ti >= 0) {
-        const st = pick(sams[ti]);
-        if (st.cx || arrC + need > +v.legs[ti].dep + st.dep * 6e4) {
-          if (st.cx) cx = true; else nmiss++;
-          const r = v.replTail(new Date(arrC + need));
-          fin = r != null ? r : (assumed = true, planned + 60 * 6e4);
-        } else fin = +v.legs[ti].arr + st.arr * 6e4;
-      } else fin = arrC;
-    }
-    const d = (fin - planned) / 6e4;
-    ds.push(d);
-    if (d >= 20 || cx) n20++;
-    if (d >= 60) n60++;
-  }
-  ds.sort((x, y) => x - y);
-  return { j: v, p20: n20 / n, p60: n60 / n, pmiss: nmiss / n, median: ds[ds.length >> 1], legInfo: infos, data: infos.join(' / '), assumed };
-}
 function huntCompute() {
-  const ust = Math.max(0, +$('#ust').value || 0);
-  last.res = last.vars.map((v, i) => {
-    const r = huntSim(v, last.H, ust, 2000, i + 1, calcMode);
-    r.trains = v.legs.map(l => { const h = TS.legHistory(last.H, l, calcMode); return { ...h, stats: h.pauschal ? null : TS.trainStats(h.samples) }; });
-    r.weekdays = [];
-    if (!last.histEmpty) for (let wd = 0; wd < 7; wd++) {
-      const w = huntSim(v, last.H, ust, 800, 100 + i * 7 + wd, 'fix:' + wd);
-      if (w.legInfo.some(x => /^pauschal/.test(x))) continue;
-      r.weekdays.push({ wd, p20: w.p20, median: w.median });
-    }
-    r.worst = r.weekdays.length >= 2 ? r.weekdays.slice().sort((x, y) => y.p20 - x.p20 || y.median - x.median)[0] : null;
-    return r;
+  last.res = last.vars.map(v => {
+    const gaps = [v.feed && v.feed.gap, v.tail && v.tail.gap].filter(x => x != null);
+    return { j: v, breaks: gaps.length, gap: gaps.length ? Math.min(...gaps) : null, chk: last.res && last.res.find(r => r.j === v)?.chk };
   });
 }
+// zuerst Varianten mit Umstieg, je knapper desto besser; Züge ohne Umstieg ans Ende
+const huntScore = (x, y) => (y.breaks > 0) - (x.breaks > 0) || (x.gap ?? 99) - (y.gap ?? 99) || y.breaks - x.breaks || x.j.coreLeg.dep - y.j.coreLeg.dep;
 function huntRender() {
   const d = TS.ymdDate(last.day);
   $('#resTitle').textContent = `Zugbindung knacken: ${last.a.name} › ${last.b.name}`;
-  $('#resMeta').textContent = `${WDA[d.getDay()]}, ${TS.pad(d.getDate())}.${TS.pad(d.getMonth() + 1)}.${d.getFullYear()} · Abfahrt ${last.hA}:00 bis ${last.hB}:00 Uhr · nur ICE, IC, EC · ${last.res.length} Ticket-Varianten`
-    + (calcMode === 'wd' ? ` · nur ${WDA[d.getDay()]}e` : '');
+  $('#resMeta').textContent = `${WDA[d.getDay()]}, ${TS.pad(d.getDate())}.${TS.pad(d.getMonth() + 1)}.${d.getFullYear()} · Abfahrt ${last.hA}:00 bis ${last.hB}:00 Uhr · nur ICE, IC, EC · ohne Verspätungsdaten`;
   const dropped = last.res.filter(r => r.chk === 'knapp').length;
-  const rs = last.res.filter(r => r.chk !== 'knapp'), so = $('#sort').value;
-  const extra = r => (r.j.feed ? 1 : 0) + (r.j.tail ? 1 : 0);
-  if (so === 'dep') rs.sort((x, y) => x.j.coreLeg.dep - y.j.coreLeg.dep || y.p20 - x.p20);
-  else if (so === 'p60') rs.sort((x, y) => y.p60 - x.p60 || y.p20 - x.p20);
-  else if (so === 'punkt') rs.sort((x, y) => x.p20 - y.p20);
-  else rs.sort((x, y) => y.p20 - x.p20 || extra(x) - extra(y) || x.j.coreLeg.dep - y.j.coreLeg.dep);
-  const intro = `<p class="hint" style="margin:0 0 12px">Zubringer fährst du selbst, nur dann zählt ein verpasster Anschluss. Anschlüsse hinter ${esc(last.b.name)} sind nur fürs Ticket: Steigt der Anschluss aus, weil dein Zug zu spät ist, fällt die Zugbindung. Aussteigen kannst du trotzdem in ${esc(last.b.name)}. Umstiege prüft Mora mit den Mindestumstiegszeiten aus den Fahrplandaten (DELFI) über Transitous${dropped ? `; ${dropped} Varianten mit zu knappem Umstieg ausgeblendet` : ''}. Prüf vor dem Kauf, ob die Bahn genau diese Verbindung anbietet.</p>`;
-  $('#cards').innerHTML = intro + rs.slice(0, 60).map((r, k) => {
-    const v = r.j, lv = level(r.p20);
-    const label = lv === 'hi' ? 'Zugbindung fällt wahrscheinlich' : lv === 'mid' ? 'Zugbindung fällt möglicherweise' : 'Zugbindung bleibt eher';
-    const kind = v.feed && v.tail ? 'Zubringer + Anschluss' : v.feed ? 'mit Zubringer' : v.tail ? 'mit Anschluss' : (v.coreLeg.arrKey === norm(last.b.name) ? 'direkt' : 'weiter im selben Zug');
-    const chips = v.legs.map((l, i) => {
-      const st = r.trains[i].stats, isTail = v.tail && i === v.legs.length - 1;
-      const qtxt = st ? `${pct(st.ontime)} pünktlich` : 'keine Daten';
-      return `<span class="chip${st && (st.p20 >= .25 || st.ontime < .6) ? ' bad' : ''}"><b>${esc(l.name)}</b><span class="q">${isTail ? 'nur Ticket' : esc(qtxt)}</span></span>`;
-    }).join('');
-    const lines = [];
+  const rs = last.res.filter(r => r.chk !== 'knapp');
+  if ($('#sort').value === 'dep') rs.sort((x, y) => x.j.coreLeg.dep - y.j.coreLeg.dep || huntScore(x, y)); else rs.sort(huntScore);
+  const intro = `<p class="hint" style="margin:0 0 12px">Sortiert nach knappstem Umstieg, ohne Abgleich mit Verspätungsdaten. Je knapper der Umstieg, desto eher platzt er und die Zugbindung fällt. Zubringer fährst du selbst. Anschlüsse hinter ${esc(last.b.name)} sind nur fürs Ticket, aussteigen kannst du in ${esc(last.b.name)}. Umstiege prüft Mora mit den Mindestumstiegszeiten aus den Fahrplandaten (DELFI) über Transitous${dropped ? `; ${dropped} Varianten mit zu knappem Umstieg ausgeblendet` : ''}. Prüf vor dem Kauf, ob die Bahn genau diese Verbindung anbietet.</p>`;
+  $('#cards').innerHTML = intro + rs.slice(0, 80).map(r => {
+    const v = r.j, lv = r.gap == null ? 'lo' : r.gap <= 6 ? 'hi' : r.gap <= 12 ? 'mid' : 'lo';
+    const kind = v.feed && v.tail ? 'Zubringer + Anschluss' : v.feed ? 'mit Zubringer' : v.tail ? 'mit Anschluss' : 'direkt';
+    const chips = v.legs.map((l, i) => `<span class="chip"><b>${esc(l.name)}</b>${v.tail && i === v.legs.length - 1 ? '<span class="q">nur Ticket</span>' : ''}</span>`).join('');
     const chk = v.feed || v.tail ? (r.chk === 'ok' ? ' · Umstieg geprüft' : ' · Umstieg ungeprüft') : '';
+    const lines = [];
     if (v.feed) lines.push(`Zubringer: ${esc(v.feed.leg.depName)} ${TS.hm(v.feed.leg.dep)} › ${esc(v.feed.leg.arrName)} ${TS.hm(v.feed.leg.arr)}, Umstieg <b>${Math.round(v.feed.gap)} min</b>${v.feed.viaOnly ? ' · Zug hält auch in ' + esc(v.feed.O.name) + ', nur mit Zwischenhalt buchbar' : ''}`);
     lines.push(`Deine Fahrt: ${esc(v.coreLeg.name)} ${esc(last.a.name)} ${TS.hm(v.core.from.dep)} › ${esc(last.b.name)} ${TS.hm(v.core.to.arr)}`);
     if (v.coreLeg.arrKey !== v.core.to.key) lines.push(`Ticket im selben Zug weiter bis ${esc(v.coreLeg.arrName)} ${TS.hm(v.coreLeg.arr)}`);
     if (v.tail) lines.push(`Anschluss fürs Ticket: ${esc(v.tail.leg.name)} ${esc(v.tail.leg.depName)} ${TS.hm(v.tail.leg.dep)} › ${esc(v.tail.leg.arrName)} ${TS.hm(v.tail.leg.arr)}, Umstieg <b>${Math.round(v.tail.gap)} min</b>`);
     if (chk) lines[lines.length - 1] += chk;
-    const legs = v.legs.map((l, i) => {
-      const st = r.trains[i].stats;
-      const stats = st ? `<div class="stats"><span>pünktlich (unter 6 min): <b>${pct(st.ontime)}</b></span><span>Ø Verspätung: <b>${Math.round(st.avg)} min</b></span><span>ab 20 min: <b>${pct(st.p20)}</b></span><span>Ausfälle: <b>${pct(st.pcx)}</b></span><span>${calcMode === 'wd' ? 'gleiche Wochentage' : 'Tage'}: <b>${st.n}</b></span></div>${daysStrip(st)}`
-        : `<div class="stats">Keine Vergangenheitsdaten: ${esc(r.trains[i].info)}</div>`;
-      return `<div class="leg"><div class="tm">${TS.hm(l.dep)} – ${TS.hm(l.arr)}<small>${esc(l.name)}${l.headsign ? ' nach ' + esc(l.headsign) : ''}</small></div><div><div>${esc(l.depName)} › ${esc(l.arrName)}</div>${stats}</div></div>`;
-    }).join('');
+    const stamp = r.gap == null ? 'kein Umstieg' : `${Math.round(r.gap)} min`;
+    const label = r.gap == null ? 'hängt nur an der Verspätung des Zuges' : r.breaks > 1 ? 'zwei knappe Umstiege' : 'knappster Umstieg';
     return `<article class="card ${lv === 'lo' ? '' : lv}">
-      <div class="head" data-k="${k}" role="button" tabindex="0" aria-expanded="false">
+      <div class="head" style="cursor:default">
         <div class="times">${TS.hm(v.ride.dep)} – ${TS.hm(v.ride.toB)}<small>${esc(kind)}</small></div>
-        <div><div class="via" style="margin:0 0 6px;color:var(--ink)"><b>Ticket: ${esc(v.ticket.from)} › ${esc(v.ticket.to)}</b></div><div class="trains">${chips}</div><div class="via">${lines.join('<br>')}</div>${r.worst ? `<div class="worst">Unpünktlichster Wochentag: <b>${WDA[r.worst.wd]}</b> · ${pct(r.worst.p20)} Zugbindung fällt</div>` : ''}</div>
-        <div class="verdict"><span class="stamp ${lv}">${pct(r.p20)}</span><span class="lbl ${lv}">${label}</span><small>ab 60 min: ${pct(r.p60)}</small>${v.feed || v.tail ? `<small>Anschluss verpasst: ${pct(r.pmiss)}</small>` : ''}</div>
-      </div>
-      <div class="body" id="b${k}" hidden>${legs}
-        <div class="sum"><span>Chance Zugbindung fällt: <b>${pct(r.p20)}</b></span><span>ab 60 min: <b>${pct(r.p60)}</b></span><span>Median-Verspätung am Ticketziel: <b>${Math.round(r.median)} min</b></span></div>
-        <div class="src">Simuliert aus ${esc(r.data)}${r.assumed ? ' · keine Ersatzverbindung gefunden, 60 min angenommen' : ''}</div>
+        <div><div class="via" style="margin:0 0 6px;color:var(--ink)"><b>Ticket: ${esc(v.ticket.from)} › ${esc(v.ticket.to)}</b></div><div class="trains">${chips}</div><div class="via">${lines.join('<br>')}</div></div>
+        <div class="verdict"><span class="stamp ${lv}">${stamp}</span><span class="lbl ${lv}">${label}</span></div>
       </div></article>`;
   }).join('');
-  document.querySelectorAll('.head').forEach(h => {
-    const tog = () => { const b = document.getElementById('b' + h.dataset.k); b.hidden = !b.hidden; h.setAttribute('aria-expanded', String(!b.hidden)); };
-    h.onclick = tog; h.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tog(); } };
-  });
+
 }
 
 loadSettings(); showReqs(); loadMeta();
